@@ -6,8 +6,14 @@ struct PlanCanvasView: View {
     let scene: LevelSceneData
     let viewport: PlanViewport
     let selection: Set<String>
-    let pieceOverrides: [String: PlanPoint]
+    let toolMode: PlanToolMode
+    let showGrid: Bool
+    let lengthUnit: LengthUnit
+    let pieceOverrides: [String: PieceOverride]
+    let wallOverrides: [String: WallEndpointOverride]
+    let roomOverrides: [String: [PlanPoint]]
     let dynamicDistances: DynamicWallDistances?
+    let overlayPreview: PlanOverlayPreview
 
     private static let gridMinorColor = Color(red: 0xEE / 255.0, green: 0xEE / 255.0, blue: 0xEE / 255.0)
     private static let gridMajorColor = Color(red: 0xDD / 255.0, green: 0xDD / 255.0, blue: 0xDD / 255.0)
@@ -15,18 +21,31 @@ struct PlanCanvasView: View {
     private static let wallFillColor = Color(red: 0x3A / 255.0, green: 0x3A / 255.0, blue: 0x3A / 255.0)
     private static let furnitureFillColor = Color(red: 0xE8 / 255.0, green: 0xE2 / 255.0, blue: 0xD6 / 255.0)
     private static let furnitureStrokeColor = Color(red: 0x8A / 255.0, green: 0x7F / 255.0, blue: 0x6E / 255.0)
+    private static let alignmentPinkColor = Color(red: 1.0, green: 0x2D / 255.0, blue: 0x7A / 255.0)
 
     var body: some View {
         Canvas { context, size in
+            let effectiveWallOutlines = scene.effectiveWallOutlines(overrides: wallOverrides)
             drawBackground(in: &context, size: size)
-            drawGrid(in: &context, size: size)
+            if showGrid {
+                drawGrid(in: &context, size: size)
+            }
             drawRooms(in: &context)
-            drawWalls(in: &context)
+            drawWalls(outlines: effectiveWallOutlines, in: &context)
             drawPieces(in: &context)
+            drawGhostPieces(in: &context)
             drawLabels(in: &context)
             drawDimensionLines(in: &context)
+            drawOverlayPreview(in: &context)
+            drawSnapGuides(in: &context)
             if let dynamicDistances {
                 drawDynamicDistances(dynamicDistances, in: &context)
+            }
+            if toolMode == .select && selection.count == 1 {
+                drawSelectionHandles(in: &context)
+            }
+            if let bubble = overlayPreview.valueBubble {
+                drawValueBubble(bubble, canvasSize: size, in: &context)
             }
         }
         .background(Color.white)
@@ -90,11 +109,13 @@ struct PlanCanvasView: View {
     }
 
     private func drawRooms(in context: inout GraphicsContext) {
-        for room in scene.rooms where room.points.count >= 3 {
+        for room in scene.rooms {
+            let pts = roomOverrides[room.id] ?? room.points
+            guard pts.count >= 3 else { continue }
             var path = Path()
-            let first = viewport.screenPoint(for: room.points[0])
+            let first = viewport.screenPoint(for: pts[0])
             path.move(to: first)
-            for p in room.points.dropFirst() {
+            for p in pts.dropFirst() {
                 path.addLine(to: viewport.screenPoint(for: p))
             }
             path.closeSubpath()
@@ -105,9 +126,9 @@ struct PlanCanvasView: View {
                 context.stroke(path, with: .color(.accentColor), lineWidth: 2.0)
             }
 
-            if let centroid = PlanGeometryMath.centroid(of: room.points) {
+            if let centroid = PlanGeometryMath.centroid(of: pts) {
                 let center = viewport.screenPoint(for: centroid)
-                let areaText = PlanFormatters.areaM2(Polygon2D.area(room.points))
+                let areaText = PlanFormatters.areaM2(Polygon2D.area(pts))
                 let roomName = room.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let labelString = roomName.isEmpty ? areaText : "\(roomName)\n\(areaText)"
                 let text = Text(labelString)
@@ -122,9 +143,9 @@ struct PlanCanvasView: View {
         }
     }
 
-    private func drawWalls(in context: inout GraphicsContext) {
+    private func drawWalls(outlines: [String: [PlanPoint]], in context: inout GraphicsContext) {
         for wall in scene.walls {
-            guard let outline = scene.wallOutlines[wall.id], outline.count >= 3 else { continue }
+            guard let outline = outlines[wall.id], outline.count >= 3 else { continue }
             var path = Path()
             path.move(to: viewport.screenPoint(for: outline[0]))
             for p in outline.dropFirst() {
@@ -140,29 +161,30 @@ struct PlanCanvasView: View {
     }
 
     private func drawPieces(in context: inout GraphicsContext) {
-        // Draw doors/windows first, then furniture on top (matches hit-test order)
         for piece in scene.pieces where piece.kind == .doorOrWindow {
-            drawSinglePiece(piece, in: &context)
+            drawSinglePiece(pieceOverrides[piece.id]?.applied(to: piece) ?? piece, isGhost: false, in: &context)
         }
         for piece in scene.pieces where piece.kind != .doorOrWindow {
-            drawSinglePiece(piece, in: &context)
+            drawSinglePiece(pieceOverrides[piece.id]?.applied(to: piece) ?? piece, isGhost: false, in: &context)
         }
     }
 
-    private func drawSinglePiece(_ rawPiece: HomePiece, in context: inout GraphicsContext) {
-        var piece = rawPiece
-        if let overridePos = pieceOverrides[piece.id] {
-            piece.x = overridePos.x
-            piece.y = overridePos.y
+    private func drawGhostPieces(in context: inout GraphicsContext) {
+        for piece in overlayPreview.ghostPieces {
+            drawSinglePiece(piece, isGhost: true, in: &context)
         }
+    }
 
+    private func drawSinglePiece(_ piece: HomePiece, isGhost: Bool, in context: inout GraphicsContext) {
         let center = viewport.screenPoint(for: PlanPoint(x: piece.x, y: piece.y))
         let w = piece.width * viewport.scale
         let d = piece.depth * viewport.scale
         let rect = CGRect(x: -w / 2.0, y: -d / 2.0, width: w, height: d)
-        let isSelected = selection.contains(piece.id)
+        let isSelected = isGhost || selection.contains(piece.id)
+        let alpha: Double = isGhost ? 0.65 : (piece.visible ? 1.0 : 0.35)
 
         context.drawLayer { layer in
+            layer.opacity = alpha
             layer.translateBy(x: center.x, y: center.y)
             layer.rotate(by: Angle(radians: piece.angle))
 
@@ -175,7 +197,6 @@ struct PlanCanvasView: View {
                     lineWidth: isSelected ? 2.0 : 1.0
                 )
 
-                // Quarter-circle opening arc with radius = width
                 if w > 1.0 {
                     var arc = Path()
                     let segments = 20
@@ -200,16 +221,23 @@ struct PlanCanvasView: View {
                 }
             } else {
                 layer.fill(boxPath, with: .color(Self.furnitureFillColor))
-                layer.stroke(
-                    boxPath,
-                    with: .color(isSelected ? .accentColor : Self.furnitureStrokeColor),
-                    lineWidth: isSelected ? 2.0 : 1.0
-                )
+                if !piece.visible {
+                    layer.stroke(
+                        boxPath,
+                        with: .color(isSelected ? .accentColor : Self.furnitureStrokeColor),
+                        style: StrokeStyle(lineWidth: isSelected ? 2.0 : 1.0, dash: [4, 3])
+                    )
+                } else {
+                    layer.stroke(
+                        boxPath,
+                        with: .color(isSelected ? .accentColor : Self.furnitureStrokeColor),
+                        lineWidth: isSelected ? 2.0 : 1.0
+                    )
+                }
 
                 if w > 40.0, let name = piece.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
                     let clipRect = rect.insetBy(dx: min(2.0, rect.width / 4.0), dy: min(1.0, rect.height / 4.0))
                     layer.clip(to: Path(clipRect))
-                    // Flip text upright if rotated upside-down
                     let normAngle = piece.angle.truncatingRemainder(dividingBy: 2.0 * .pi)
                     let absAngle = abs(normAngle)
                     if absAngle > .pi / 2.0 && absAngle < 1.5 * .pi {
@@ -250,49 +278,248 @@ struct PlanCanvasView: View {
 
     private func drawDimensionLines(in context: inout GraphicsContext) {
         for dim in scene.dimensionLines {
-            let dx = dim.end.x - dim.start.x
-            let dy = dim.end.y - dim.start.y
-            let length = hypot(dx, dy)
-            guard length > 1e-6 else { continue }
+            drawSingleDimensionLine(
+                start: dim.start,
+                end: dim.end,
+                offset: dim.offset,
+                isSelected: selection.contains(dim.id),
+                isPreview: false,
+                in: &context
+            )
+        }
+    }
 
-            let nx = -dy / length
-            let ny = dx / length
-            let p1World = PlanPoint(x: dim.start.x + dim.offset * nx, y: dim.start.y + dim.offset * ny)
-            let p2World = PlanPoint(x: dim.end.x + dim.offset * nx, y: dim.end.y + dim.offset * ny)
+    private func drawSingleDimensionLine(
+        start: PlanPoint,
+        end: PlanPoint,
+        offset: Double,
+        isSelected: Bool,
+        isPreview: Bool,
+        in context: inout GraphicsContext
+    ) {
+        let dx = end.x - start.x
+        let dy = end.y - start.y
+        let length = hypot(dx, dy)
+        guard length > 1e-6 else { return }
 
-            let s0 = viewport.screenPoint(for: dim.start)
-            let e0 = viewport.screenPoint(for: dim.end)
-            let p1 = viewport.screenPoint(for: p1World)
-            let p2 = viewport.screenPoint(for: p2World)
+        let nx = -dy / length
+        let ny = dx / length
+        let p1World = PlanPoint(x: start.x + offset * nx, y: start.y + offset * ny)
+        let p2World = PlanPoint(x: end.x + offset * nx, y: end.y + offset * ny)
 
-            let isSelected = selection.contains(dim.id)
-            let color: Color = isSelected ? .accentColor : Self.wallFillColor
-            let lineWidth: Double = isSelected ? 2.0 : 1.0
+        let s0 = viewport.screenPoint(for: start)
+        let e0 = viewport.screenPoint(for: end)
+        let p1 = viewport.screenPoint(for: p1World)
+        let p2 = viewport.screenPoint(for: p2World)
 
-            // Extension lines from start/end to offset line
-            if abs(dim.offset) > 0.5 {
-                var ext = Path()
-                ext.move(to: s0)
-                ext.addLine(to: p1)
-                ext.move(to: e0)
-                ext.addLine(to: p2)
-                context.stroke(ext, with: .color(color.opacity(0.4)), lineWidth: 0.75)
+        let color: Color = (isSelected || isPreview) ? .accentColor : Self.wallFillColor
+        let lineWidth: Double = (isSelected || isPreview) ? 2.0 : 1.0
+
+        if abs(offset) > 0.5 {
+            var ext = Path()
+            ext.move(to: s0)
+            ext.addLine(to: p1)
+            ext.move(to: e0)
+            ext.addLine(to: p2)
+            context.stroke(ext, with: .color(color.opacity(0.45)), lineWidth: 0.75)
+        }
+
+        let tickHalf = 5.0
+        var path = Path()
+        path.move(to: p1)
+        path.addLine(to: p2)
+        path.move(to: CGPoint(x: p1.x - nx * tickHalf, y: p1.y - ny * tickHalf))
+        path.addLine(to: CGPoint(x: p1.x + nx * tickHalf, y: p1.y + ny * tickHalf))
+        path.move(to: CGPoint(x: p2.x - nx * tickHalf, y: p2.y - ny * tickHalf))
+        path.addLine(to: CGPoint(x: p2.x + nx * tickHalf, y: p2.y + ny * tickHalf))
+        context.stroke(path, with: .color(color), lineWidth: lineWidth)
+
+        let mid = CGPoint(x: (p1.x + p2.x) / 2.0, y: (p1.y + p2.y) / 2.0)
+        drawDimensionPill(PlanFormatters.length(length, unit: lengthUnit), at: mid, color: color, in: &context)
+    }
+
+    private func drawOverlayPreview(in context: inout GraphicsContext) {
+        // 1. Wall tool preview
+        if !overlayPreview.wallChainPoints.isEmpty {
+            let halfThickPx = max(2.0, overlayPreview.wallThickness * viewport.scale / 2.0)
+            let pts = overlayPreview.wallChainPoints
+
+            func drawWallStrip(from a: PlanPoint, to b: PlanPoint, dashed: Bool) {
+                let sa = viewport.screenPoint(for: a)
+                let sb = viewport.screenPoint(for: b)
+                let dx = sb.x - sa.x
+                let dy = sb.y - sa.y
+                let len = hypot(dx, dy)
+                guard len > 0.5 else { return }
+                let nx = -dy / len * halfThickPx
+                let ny = dx / len * halfThickPx
+                var poly = Path()
+                poly.move(to: CGPoint(x: sa.x + nx, y: sa.y + ny))
+                poly.addLine(to: CGPoint(x: sb.x + nx, y: sb.y + ny))
+                poly.addLine(to: CGPoint(x: sb.x - nx, y: sb.y - ny))
+                poly.addLine(to: CGPoint(x: sa.x - nx, y: sa.y - ny))
+                poly.closeSubpath()
+
+                context.fill(poly, with: .color(Self.wallFillColor.opacity(dashed ? 0.35 : 0.65)))
+                if dashed {
+                    context.stroke(poly, with: .color(.accentColor), style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
+                } else {
+                    context.stroke(poly, with: .color(.accentColor), lineWidth: 1.5)
+                }
             }
 
-            // Main dimension line + end ticks
-            let tickHalf = 5.0
+            if pts.count >= 2 {
+                for i in 0..<(pts.count - 1) {
+                    drawWallStrip(from: pts[i], to: pts[i + 1], dashed: false)
+                }
+            }
+            if let last = pts.last, let cursorEnd = overlayPreview.wallCursorEnd {
+                drawWallStrip(from: last, to: cursorEnd, dashed: true)
+            }
+
+            for pt in pts {
+                let sp = viewport.screenPoint(for: pt)
+                let dot = Path(ellipseIn: CGRect(x: sp.x - 4, y: sp.y - 4, width: 8, height: 8))
+                context.fill(dot, with: .color(.white))
+                context.stroke(dot, with: .color(.accentColor), lineWidth: 1.5)
+            }
+        }
+
+        if let snapPt = overlayPreview.wallSnappedToEndpoint {
+            let sp = viewport.screenPoint(for: snapPt)
+            let ring = Path(ellipseIn: CGRect(x: sp.x - 7, y: sp.y - 7, width: 14, height: 14))
+            context.stroke(ring, with: .color(.accentColor), lineWidth: 2.0)
+        }
+
+        // 2. Room tool preview
+        if !overlayPreview.roomPoints.isEmpty {
+            var all = overlayPreview.roomPoints
+            if let cursor = overlayPreview.roomCursorPoint {
+                all.append(cursor)
+            }
+            if all.count >= 2 {
+                var path = Path()
+                path.move(to: viewport.screenPoint(for: all[0]))
+                for p in all.dropFirst() {
+                    path.addLine(to: viewport.screenPoint(for: p))
+                }
+                if all.count >= 3 {
+                    path.closeSubpath()
+                    context.fill(path, with: .color(Color.accentColor.opacity(0.14)))
+                }
+                context.stroke(path, with: .color(.accentColor), style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
+            }
+            for pt in overlayPreview.roomPoints {
+                let sp = viewport.screenPoint(for: pt)
+                let dot = Path(ellipseIn: CGRect(x: sp.x - 4, y: sp.y - 4, width: 8, height: 8))
+                context.fill(dot, with: .color(.white))
+                context.stroke(dot, with: .color(.accentColor), lineWidth: 1.5)
+            }
+        }
+
+        // 3. Dimension tool preview
+        if overlayPreview.dimensionStage != .idle,
+           let start = overlayPreview.dimensionStart,
+           let end = overlayPreview.dimensionEnd {
+            let offset = overlayPreview.dimensionStage == .pickingOffset ? overlayPreview.dimensionOffset : 0.0
+            drawSingleDimensionLine(
+                start: start,
+                end: end,
+                offset: offset,
+                isSelected: false,
+                isPreview: true,
+                in: &context
+            )
+        }
+    }
+
+    private func drawSnapGuides(in context: inout GraphicsContext) {
+        for guide in overlayPreview.snapGuides {
+            let p1 = viewport.screenPoint(for: guide.from)
+            let p2 = viewport.screenPoint(for: guide.to)
             var path = Path()
             path.move(to: p1)
             path.addLine(to: p2)
-            path.move(to: CGPoint(x: p1.x - nx * tickHalf, y: p1.y - ny * tickHalf))
-            path.addLine(to: CGPoint(x: p1.x + nx * tickHalf, y: p1.y + ny * tickHalf))
-            path.move(to: CGPoint(x: p2.x - nx * tickHalf, y: p2.y - ny * tickHalf))
-            path.addLine(to: CGPoint(x: p2.x + nx * tickHalf, y: p2.y + ny * tickHalf))
-            context.stroke(path, with: .color(color), lineWidth: lineWidth)
 
-            let mid = CGPoint(x: (p1.x + p2.x) / 2.0, y: (p1.y + p2.y) / 2.0)
-            drawDimensionPill(PlanFormatters.cm(length), at: mid, color: color, in: &context)
+            switch guide.kind {
+            case .alignment:
+                context.stroke(path, with: .color(Self.alignmentPinkColor), lineWidth: 1.0)
+            case .wall:
+                context.stroke(path, with: .color(.accentColor), lineWidth: 1.5)
+            case .length, .angle:
+                context.stroke(path, with: .color(.accentColor), style: StrokeStyle(lineWidth: 1.0, dash: [4, 3]))
+                if let label = guide.label, !label.isEmpty {
+                    let mid = CGPoint(x: (p1.x + p2.x) / 2.0, y: (p1.y + p2.y) / 2.0)
+                    drawDimensionPill(label, at: mid, color: .accentColor, in: &context)
+                }
+            }
         }
+    }
+
+    private func drawSelectionHandles(in context: inout GraphicsContext) {
+        guard let id = selection.first else { return }
+
+        if let rawPiece = scene.pieces.first(where: { $0.id == id }) {
+            let piece = pieceOverrides[id]?.applied(to: rawPiece) ?? rawPiece
+            let handles = PlanGeometryMath.pieceHandlePositions(piece)
+
+            // Top-left: rotation (circular handle with accent ring)
+            drawCircularHandle(at: viewport.screenPoint(for: handles.rotate), fill: .white, stroke: .accentColor, in: &context)
+            // Top-right: elevation (diamond / circle with inner dot)
+            drawCircularHandle(at: viewport.screenPoint(for: handles.elevation), fill: .white, stroke: .accentColor, innerDot: true, in: &context)
+            // Bottom-left: height (diamond / circle)
+            drawDiamondHandle(at: viewport.screenPoint(for: handles.height), fill: .white, stroke: .accentColor, in: &context)
+            // Bottom-right: width/depth resize (square handle)
+            drawSquareHandle(at: viewport.screenPoint(for: handles.resize), fill: .white, stroke: .accentColor, in: &context)
+        } else if let wall = scene.walls.first(where: { $0.id == id }) {
+            let ov = wallOverrides[id]
+            let s = viewport.screenPoint(for: ov?.start ?? wall.start)
+            let e = viewport.screenPoint(for: ov?.end ?? wall.end)
+            drawSquareHandle(at: s, fill: .white, stroke: .accentColor, in: &context)
+            drawSquareHandle(at: e, fill: .white, stroke: .accentColor, in: &context)
+        } else if let room = scene.rooms.first(where: { $0.id == id }) {
+            let pts = roomOverrides[id] ?? room.points
+            for pt in pts {
+                drawSquareHandle(at: viewport.screenPoint(for: pt), fill: .white, stroke: .accentColor, in: &context)
+            }
+        }
+    }
+
+    private func drawCircularHandle(
+        at p: CGPoint,
+        fill: Color,
+        stroke: Color,
+        innerDot: Bool = false,
+        in context: inout GraphicsContext
+    ) {
+        let r = 4.5
+        let circle = Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
+        context.fill(circle, with: .color(fill))
+        context.stroke(circle, with: .color(stroke), lineWidth: 1.5)
+        if innerDot {
+            let ir = 1.6
+            let dot = Path(ellipseIn: CGRect(x: p.x - ir, y: p.y - ir, width: ir * 2, height: ir * 2))
+            context.fill(dot, with: .color(stroke))
+        }
+    }
+
+    private func drawSquareHandle(at p: CGPoint, fill: Color, stroke: Color, in context: inout GraphicsContext) {
+        let half = 4.0
+        let rect = Path(CGRect(x: p.x - half, y: p.y - half, width: half * 2, height: half * 2))
+        context.fill(rect, with: .color(fill))
+        context.stroke(rect, with: .color(stroke), lineWidth: 1.5)
+    }
+
+    private func drawDiamondHandle(at p: CGPoint, fill: Color, stroke: Color, in context: inout GraphicsContext) {
+        let half = 5.0
+        var path = Path()
+        path.move(to: CGPoint(x: p.x, y: p.y - half))
+        path.addLine(to: CGPoint(x: p.x + half, y: p.y))
+        path.addLine(to: CGPoint(x: p.x, y: p.y + half))
+        path.addLine(to: CGPoint(x: p.x - half, y: p.y))
+        path.closeSubpath()
+        context.fill(path, with: .color(fill))
+        context.stroke(path, with: .color(stroke), lineWidth: 1.5)
     }
 
     private func drawDynamicDistances(_ distances: DynamicWallDistances, in context: inout GraphicsContext) {
@@ -329,15 +556,14 @@ struct PlanCanvasView: View {
 
             let mid = CGPoint(x: (p1.x + p2.x) / 2.0, y: (p1.y + p2.y) / 2.0)
             drawDimensionPill(
-                PlanFormatters.cm(hit.distanceCm, decimalsIfNeeded: true),
+                PlanFormatters.length(hit.distanceCm, unit: lengthUnit),
                 at: mid,
                 color: color,
                 in: &context
             )
         }
 
-        // Center coordinates pill at top-left of canvas
-        let coordText = "X : \(PlanFormatters.cm(distances.center.x, decimalsIfNeeded: true))  Y : \(PlanFormatters.cm(distances.center.y, decimalsIfNeeded: true))"
+        let coordText = "X : \(PlanFormatters.length(distances.center.x, unit: lengthUnit))  Y : \(PlanFormatters.length(distances.center.y, unit: lengthUnit))"
         let resolved = context.resolve(
             Text(coordText)
                 .font(.system(size: 11, weight: .medium).monospacedDigit())
@@ -373,6 +599,24 @@ struct PlanCanvasView: View {
         )
         context.fill(Path(roundedRect: bg, cornerRadius: 3), with: .color(.white.opacity(0.9)))
         context.draw(resolved, at: point, anchor: .center)
+    }
+
+    private func drawValueBubble(_ bubble: PlanValueBubble, canvasSize: CGSize, in context: inout GraphicsContext) {
+        let resolved = context.resolve(
+            Text(bubble.text)
+                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                .foregroundStyle(.white)
+        )
+        let textSize = resolved.measure(in: CGSize(width: 300, height: 60))
+        let w = textSize.width + 14.0
+        let h = textSize.height + 8.0
+        var x = bubble.screenPoint.x + 14.0
+        var y = bubble.screenPoint.y - h - 10.0
+        x = min(max(8.0, x), max(8.0, canvasSize.width - w - 8.0))
+        y = min(max(8.0, y), max(8.0, canvasSize.height - h - 8.0))
+        let rect = CGRect(x: x, y: y, width: w, height: h)
+        context.fill(Path(roundedRect: rect, cornerRadius: 6), with: .color(Color.black.opacity(0.82)))
+        context.draw(resolved, at: CGPoint(x: rect.midX, y: rect.midY), anchor: .center)
     }
 }
 #endif
