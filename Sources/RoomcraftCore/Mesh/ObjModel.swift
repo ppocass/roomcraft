@@ -63,24 +63,24 @@ public struct ObjMesh: Equatable, Sendable {
     /// g, o, usemtl, mtllib, comments (#), blank lines, CRLF, lines ending with "\" continued on next line.
     /// Ignores s, l, p and unknown statements.
     public static func parse(_ text: String) throws -> ObjMesh {
-        fatalError("TODO: ObjMesh.parse")
+        try parseImpl(text)
     }
 
     /// Writes mtllib lines, v, vt, vn, then per group "g name", "usemtl m" (if any), faces (1-based).
     /// Numbers with up to 6 decimals, no trailing zeros ("1", "0.5", "-0.333333").
     /// Contract: parse(serialize()) == self (within the 6-decimal rounding).
     public func serialize() -> String {
-        fatalError("TODO: ObjMesh.serialize")
+        serializeImpl()
     }
 
     /// nil when there are no positions.
     public func boundingBox() -> (min: Vec3, max: Vec3)? {
-        fatalError("TODO: ObjMesh.boundingBox")
+        boundingBoxImpl()
     }
 
     /// Fan triangulation of every polygon (v0, vi, vi+1). Same positions/texcoords/normals arrays.
     public func triangulated() -> ObjMesh {
-        fatalError("TODO: ObjMesh.triangulated")
+        triangulatedImpl()
     }
 }
 
@@ -111,12 +111,12 @@ public struct MtlMaterial: Equatable, Sendable {
 
 public enum MtlLibrary {
     public static func parse(_ text: String) throws -> [MtlMaterial] {
-        fatalError("TODO: MtlLibrary.parse")
+        try parseImpl(text)
     }
 
     /// Writes "newmtl", then Ka Kd Ks Ns d illum map_Kd (only those set), then extraLines; blank line between materials.
     /// Contract: parse(serialize(m)) == m.
     public static func serialize(_ materials: [MtlMaterial]) -> String {
-        fatalError("TODO: MtlLibrary.serialize")
+        serializeImpl(materials)
     }
 }
