@@ -47,13 +47,104 @@ public enum SceneBuilder {
     /// rotated by angle around Y, translated so the footprint center is (x, y) and the bottom is at
     /// level elevation + elevation. One part per OBJ group/material. A model that fails to load becomes a box.
     public static func build(_ document: Sh3dDocument, options: SceneBuildOptions = SceneBuildOptions()) throws -> [ScenePart] {
-        fatalError("TODO: SceneBuilder.build")
+        try buildImpl(document, options: options)
+    }
+}
+
+extension SceneBuilder {
+    private static func buildImpl(_ document: Sh3dDocument, options: SceneBuildOptions) throws -> [ScenePart] {
+        let snapshot = try document.snapshot
+        let levelsById = Dictionary(uniqueKeysWithValues: snapshot.levels.map { ($0.id, $0) })
+        let defaultWallHeight = snapshot.wallHeight ?? 250.0
+
+        var parts: [ScenePart] = []
+
+        parts.append(contentsOf: WallSceneBuilder.buildWalls(
+            walls: snapshot.walls,
+            pieces: snapshot.pieces,
+            levelsById: levelsById,
+            defaultWallHeight: defaultWallHeight,
+            options: options
+        ))
+
+        parts.append(contentsOf: buildRooms(
+            rooms: snapshot.rooms,
+            levelsById: levelsById,
+            defaultWallHeight: defaultWallHeight,
+            options: options
+        ))
+
+        parts.append(contentsOf: WallSceneBuilder.buildBaseboards(
+            walls: snapshot.walls,
+            pieces: snapshot.pieces,
+            levelsById: levelsById,
+            options: options
+        ))
+
+        parts.append(contentsOf: FurnitureSceneBuilder.buildFurniture(
+            document: document,
+            pieces: snapshot.pieces,
+            levelsById: levelsById,
+            options: options
+        ))
+
+        return parts
+    }
+
+    private static func buildRooms(
+        rooms: [HomeRoom],
+        levelsById: [String: HomeLevel],
+        defaultWallHeight: Double,
+        options: SceneBuildOptions
+    ) -> [ScenePart] {
+        var parts: [ScenePart] = []
+        for room in rooms {
+            if let filterLevel = options.levelId, room.level != filterLevel {
+                continue
+            }
+            guard room.points.count >= 3 else { continue }
+
+            let level = room.level.flatMap { levelsById[$0] }
+            let floorY = level?.elevation ?? 0.0
+            let ceilingY = floorY + (level?.height ?? defaultWallHeight)
+
+            if room.floorVisible || options.includeInvisible {
+                let floorMesh = MeshBuilder.floor(points: room.points, elevation: floorY, facingUp: true)
+                if floorMesh.triangleCount > 0 {
+                    let color = (room.floorColor.map { $0 & 0xFFFFFF }) ?? 0xD0D0D0
+                    parts.append(ScenePart(
+                        elementId: room.id,
+                        kind: .floor,
+                        level: room.level,
+                        material: SceneMaterial(name: WallSceneBuilder.materialName("floor", color), color: color),
+                        mesh: floorMesh,
+                        uvs: []
+                    ))
+                }
+            }
+
+            if room.ceilingVisible || options.includeInvisible {
+                let ceilingMesh = MeshBuilder.floor(points: room.points, elevation: ceilingY, facingUp: false)
+                if ceilingMesh.triangleCount > 0 {
+                    let color = (room.ceilingColor.map { $0 & 0xFFFFFF }) ?? 0xFFFFFF
+                    parts.append(ScenePart(
+                        elementId: room.id,
+                        kind: .ceiling,
+                        level: room.level,
+                        material: SceneMaterial(name: WallSceneBuilder.materialName("ceiling", color), color: color),
+                        mesh: ceilingMesh,
+                        uvs: []
+                    ))
+                }
+            }
+        }
+        return parts
     }
 }
 
 public enum SceneExport {
     /// One OBJ group per part named "<kind>_<elementId>_<n>", one MTL material per distinct SceneMaterial.
     public static func obj(_ parts: [ScenePart], mtlFileName: String) -> (obj: String, mtl: String) {
-        fatalError("TODO: SceneExport.obj")
+        objImpl(parts, mtlFileName: mtlFileName)
     }
 }
