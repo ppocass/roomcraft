@@ -24,6 +24,9 @@ final class AppCoordinator: ObservableObject {
     @Published private(set) var activeCanRedo = false
     @Published private(set) var activeUndoLabel: String?
     @Published private(set) var activeRedoLabel: String?
+    @Published private(set) var hasKeyWindow = false
+    @Published private(set) var isEditingText = false
+    @Published private(set) var savedRevisions: [UUID: Int] = [:]
 
     private struct TrackedWindow {
         let storeId: UUID
@@ -32,11 +35,14 @@ final class AppCoordinator: ObservableObject {
     }
 
     private var trackedWindows: [ObjectIdentifier: TrackedWindow] = [:]
+    private var untitledTempDirs: [UUID: URL] = [:]
     private var openWindowHandler: ((RoomcraftWindowKind, WindowTarget) -> Void)?
     private var pendingOpens: [(RoomcraftWindowKind, WindowTarget)] = []
     private var windowWaiters: [WindowWaitKey: [CheckedContinuation<NSWindow, Never>]] = [:]
     private var cancellables: Set<AnyCancellable> = []
     private var activeStoreCancellable: AnyCancellable?
+    private var windowObservers: [NSObjectProtocol] = []
+    private var responderMonitor: Any?
 
     private struct WindowWaitKey: Hashable {
         let storeId: UUID
@@ -46,9 +52,47 @@ final class AppCoordinator: ObservableObject {
     private init() {
         loadRecents()
         observeActiveStore()
+        observeWindowAndResponderState()
     }
 
-    // MARK: - Active Store Observation
+    // MARK: - Active Store & Responder Observation
+
+    private func observeWindowAndResponderState() {
+        let center = NotificationCenter.default
+        let names: [Notification.Name] = [
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.didResignKeyNotification,
+            NSWindow.willCloseNotification
+        ]
+        for name in names {
+            windowObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.refreshWindowAndResponderState()
+                }
+            })
+        }
+        if !SnapshotRunner.isEnabled {
+            responderMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
+                Task { @MainActor [weak self] in
+                    self?.refreshWindowAndResponderState()
+                }
+                return event
+            }
+        }
+        refreshWindowAndResponderState()
+    }
+
+    func refreshWindowAndResponderState() {
+        let keyWin = NSApp?.keyWindow
+        let nextHasKey = keyWin != nil
+        let nextEditingText = (keyWin?.firstResponder as? NSText) != nil
+        if hasKeyWindow != nextHasKey {
+            hasKeyWindow = nextHasKey
+        }
+        if isEditingText != nextEditingText {
+            isEditingText = nextEditingText
+        }
+    }
 
     private func observeActiveStore() {
         let registry = StoreRegistry.shared
@@ -118,8 +162,16 @@ final class AppCoordinator: ObservableObject {
     }
 
     func unregisterWindow(_ window: NSWindow) {
-        trackedWindows.removeValue(forKey: ObjectIdentifier(window))
+        let removed = trackedWindows.removeValue(forKey: ObjectIdentifier(window))
         pruneDeadWindows()
+        if !SnapshotRunner.isEnabled, let storeId = removed?.storeId {
+            let stillHasWindow = trackedWindows.values.contains { $0.storeId == storeId && $0.window != nil }
+            if !stillHasWindow, let store = StoreRegistry.shared.store(storeId), !isStoreDirty(store) {
+                StoreRegistry.shared.close(storeId)
+                cleanupStoreTracking(storeId)
+            }
+        }
+        refreshWindowAndResponderState()
     }
 
     func window(for storeId: UUID, kind: RoomcraftWindowKind) -> NSWindow? {
@@ -160,7 +212,59 @@ final class AppCoordinator: ObservableObject {
         recentURLs = paths.map { URL(fileURLWithPath: $0) }
     }
 
-    // MARK: - Open / Save / Close
+    func clearRecents() {
+        UserDefaults.standard.removeObject(forKey: Self.recentDefaultsKey)
+        recentURLs = []
+    }
+
+    // MARK: - New / Open / Save / Close
+
+    func isUntitled(_ storeId: UUID) -> Bool {
+        untitledTempDirs[storeId] != nil
+    }
+
+    func isStoreDirty(_ store: HomeStore) -> Bool {
+        if let savedRev = savedRevisions[store.id] {
+            return store.isModified && store.revision != savedRev
+        }
+        return store.isModified
+    }
+
+    func newPlan(kind: RoomcraftWindowKind = .plan) {
+        Task {
+            await createAndOpenNewPlan(kind: kind)
+        }
+    }
+
+    @discardableResult
+    private func createAndOpenNewPlan(kind: RoomcraftWindowKind) async -> HomeStore? {
+        let dirURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("roomcraft-new-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            let fileURL = dirURL.appendingPathComponent("Sans titre.sh3d")
+            let root = XElement(
+                name: "home",
+                attributes: [
+                    XAttribute("version", "7400"),
+                    XAttribute("name", "Sans titre"),
+                    XAttribute("wallHeight", sh3dNumber(AppPreferences.shared.newWallHeight)),
+                ]
+            )
+            let home = XDocument(declaration: "<?xml version='1.0'?>", root: root)
+            let archive = Sh3dArchive(entries: [ArchiveEntry(path: "Home.xml", data: XMLCodec.serialize(home))])
+            try archive.write(to: fileURL)
+
+            let store = try await StoreRegistry.shared.open(url: fileURL)
+            untitledTempDirs[store.id] = dirURL
+            openWindow(kind: kind, target: WindowTarget(storeId: store.id))
+            return store
+        } catch {
+            try? FileManager.default.removeItem(at: dirURL)
+            alertError = "Impossible de créer un nouveau plan : \(error.localizedDescription)"
+            return nil
+        }
+    }
 
     @discardableResult
     func openPlan(url: URL, kind: RoomcraftWindowKind = .plan) async throws -> HomeStore {
@@ -211,14 +315,18 @@ final class AppCoordinator: ObservableObject {
 
     @discardableResult
     func saveStore(_ store: HomeStore) async -> Bool {
-        if store.url == nil {
+        if store.url == nil || isUntitled(store.id) {
             return await saveStoreAs(store)
         }
         await store.save()
+        guard store.lastError == nil else {
+            return false
+        }
+        savedRevisions[store.id] = store.revision
         if let url = store.url {
             recordRecent(url)
         }
-        return store.lastError == nil
+        return true
     }
 
     @discardableResult
@@ -228,17 +336,24 @@ final class AppCoordinator: ObservableObject {
         panel.prompt = "Enregistrer"
         panel.allowedContentTypes = [UTType(filenameExtension: "sh3d") ?? .data]
         panel.nameFieldStringValue = "\(store.displayName).sh3d"
-        if let existingDir = store.url?.deletingLastPathComponent() {
+        if !isUntitled(store.id), let existingDir = store.url?.deletingLastPathComponent() {
             panel.directoryURL = existingDir
         }
         guard panel.runModal() == .OK, let targetURL = panel.url else {
             return false
         }
         await store.save(to: targetURL)
+        guard store.lastError == nil else {
+            return false
+        }
+        if let tempDir = untitledTempDirs.removeValue(forKey: store.id) {
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+        savedRevisions[store.id] = store.revision
         if let url = store.url {
             recordRecent(url)
         }
-        return store.lastError == nil
+        return true
     }
 
     func saveActiveDocument() async {
@@ -251,9 +366,32 @@ final class AppCoordinator: ObservableObject {
         _ = await saveStoreAs(store)
     }
 
+    func closeKeyWindow() {
+        guard let keyWin = NSApp?.keyWindow else { return }
+        pruneDeadWindows()
+        if let tracked = trackedWindows[ObjectIdentifier(keyWin)] {
+            let remainingForStore = trackedWindows.values.filter {
+                $0.storeId == tracked.storeId && $0.window != nil
+            }.count
+            if remainingForStore <= 1, let store = StoreRegistry.shared.store(tracked.storeId) {
+                if isStoreDirty(store) {
+                    closeStoreWithConfirmation(store)
+                } else {
+                    finishClosingStore(store.id)
+                }
+                return
+            }
+        }
+        keyWin.performClose(nil)
+    }
+
     func closeActiveDocument() {
         guard let store = StoreRegistry.shared.activeStore else { return }
-        if store.isModified {
+        closeStoreWithConfirmation(store)
+    }
+
+    private func closeStoreWithConfirmation(_ store: HomeStore) {
+        if isStoreDirty(store) {
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = "Voulez-vous enregistrer les modifications apportées à « \(store.displayName) » ?"
@@ -280,6 +418,52 @@ final class AppCoordinator: ObservableObject {
         finishClosingStore(store.id)
     }
 
+    // MARK: - Responder-Safe Edit Dispatch
+
+    private var isFirstResponderText: Bool {
+        (NSApp?.keyWindow?.firstResponder as? NSText) != nil
+    }
+
+    func performCut(planActions: PlanCommandActions?) {
+        if isFirstResponderText {
+            NSApp?.sendAction(#selector(NSText.cut(_:)), to: nil, from: nil)
+        } else {
+            planActions?.cut()
+        }
+    }
+
+    func performCopy(planActions: PlanCommandActions?) {
+        if isFirstResponderText {
+            NSApp?.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil)
+        } else {
+            planActions?.copy()
+        }
+    }
+
+    func performPaste(planActions: PlanCommandActions?) {
+        if isFirstResponderText {
+            NSApp?.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
+        } else {
+            planActions?.paste()
+        }
+    }
+
+    func performDelete(planActions: PlanCommandActions?) {
+        if isFirstResponderText {
+            NSApp?.sendAction(#selector(NSText.delete(_:)), to: nil, from: nil)
+        } else {
+            planActions?.delete()
+        }
+    }
+
+    func performSelectAll(planActions: PlanCommandActions?) {
+        if isFirstResponderText {
+            NSApp?.sendAction(#selector(NSResponder.selectAll(_:)), to: nil, from: nil)
+        } else {
+            planActions?.selectAll()
+        }
+    }
+
     private func finishClosingStore(_ storeId: UUID) {
         pruneDeadWindows()
         let windowsToClose = trackedWindows.values
@@ -289,6 +473,14 @@ final class AppCoordinator: ObservableObject {
             window.close()
         }
         StoreRegistry.shared.close(storeId)
+        cleanupStoreTracking(storeId)
+    }
+
+    private func cleanupStoreTracking(_ storeId: UUID) {
+        savedRevisions.removeValue(forKey: storeId)
+        if let tempDir = untitledTempDirs.removeValue(forKey: storeId) {
+            try? FileManager.default.removeItem(at: tempDir)
+        }
     }
 }
 #endif

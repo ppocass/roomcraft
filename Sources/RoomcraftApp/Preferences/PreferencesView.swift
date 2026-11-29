@@ -71,6 +71,14 @@ private struct PlanPreferencesTab: View {
                     Text("Zoomer").tag(true)
                 }
                 .pickerStyle(.segmented)
+
+                Picker("Trackpad (deux doigts)", selection: $prefs.trackpadTwoFinger2D) {
+                    Text("Déplacer").tag("pan")
+                    Text("Zoomer").tag("zoom")
+                }
+                .pickerStyle(.segmented)
+
+                MultiplierSliderRow(title: "Sensibilité du zoom", value: $prefs.zoomSensitivity, range: 0.2...3.0)
             }
         }
         .formStyle(.grouped)
@@ -232,16 +240,14 @@ private struct ThreeDPreferencesTab: View {
         Form {
             Toggle("Vue aérienne centrée sur la sélection", isOn: $prefs.aerialCenteredOnSelection)
 
-            LabeledContent("Sensibilité de rotation") {
-                HStack(spacing: 10) {
-                    Slider(value: $prefs.orbitSensitivity, in: 0.2...3.0, step: 0.1)
-                        .frame(width: 180)
-                    Text(formatMultiplier(prefs.orbitSensitivity))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .frame(width: 44, alignment: .trailing)
-                }
+            Picker("Trackpad (deux doigts)", selection: $prefs.trackpadTwoFinger3D) {
+                Text("Zoomer vers le curseur").tag("zoom")
+                Text("Tourner").tag("orbit")
             }
+            .pickerStyle(.segmented)
+
+            MultiplierSliderRow(title: "Sensibilité de rotation", value: $prefs.orbitSensitivity, range: 0.2...3.0)
+            MultiplierSliderRow(title: "Sensibilité du zoom", value: $prefs.zoomSensitivity, range: 0.2...3.0)
         }
         .formStyle(.grouped)
     }
@@ -252,31 +258,86 @@ private struct WalkPreferencesTab: View {
 
     var body: some View {
         Form {
-            LabeledContent("Vitesse") {
-                HStack(spacing: 10) {
-                    Slider(value: $prefs.walkSpeed, in: 40...400, step: 10)
-                        .frame(width: 180)
-                    Text("\(prefs.format(prefs.walkSpeed))/s")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .frame(width: 78, alignment: .trailing)
+            Section("Déplacement") {
+                LabeledContent("Vitesse") {
+                    HStack(spacing: 10) {
+                        Slider(value: $prefs.walkSpeed, in: 40...400, step: 10)
+                            .frame(width: 180)
+                        Text("\(prefs.format(prefs.walkSpeed))/s")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .frame(width: 78, alignment: .trailing)
+                    }
                 }
+
+                MultiplierSliderRow(title: "Sprint (Maj)", value: $prefs.walkSprintMultiplier, range: 1.0...4.0)
+                MultiplierSliderRow(title: "Sensibilité souris", value: $prefs.mouseLookSensitivity, range: 0.2...3.0)
+                Toggle("Inverser l'axe vertical", isOn: $prefs.invertMouseLookY)
             }
 
-            LabeledContent("Sensibilité souris") {
-                HStack(spacing: 10) {
-                    Slider(value: $prefs.mouseLookSensitivity, in: 0.2...3.0, step: 0.1)
-                        .frame(width: 180)
-                    Text(formatMultiplier(prefs.mouseLookSensitivity))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .frame(width: 44, alignment: .trailing)
+            Section("Vol et franchissement") {
+                Toggle("Autoriser le vol (double Espace)", isOn: $prefs.flyEnabled)
+
+                LabeledContent("Vitesse de vol") {
+                    HStack(spacing: 10) {
+                        Slider(value: $prefs.flySpeed, in: 60...800, step: 20)
+                            .frame(width: 180)
+                        Text("\(prefs.format(prefs.flySpeed))/s")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .frame(width: 78, alignment: .trailing)
+                    }
+                }
+                .disabled(!prefs.flyEnabled)
+
+                LengthPreferenceRow(
+                    title: "Hauteur franchissable",
+                    cmValue: $prefs.stepHeight,
+                    range: 0...100,
+                    stepCm: 5,
+                    prefs: prefs
+                )
+
+                LengthPreferenceRow(
+                    title: "Hauteur de saut",
+                    cmValue: $prefs.jumpHeight,
+                    range: 20...300,
+                    stepCm: 10,
+                    prefs: prefs
+                )
+
+                LabeledContent("Délai double-appui") {
+                    HStack(spacing: 10) {
+                        Slider(value: $prefs.doubleTapMilliseconds, in: 150...600, step: 25)
+                            .frame(width: 180)
+                        Text("\(Int(prefs.doubleTapMilliseconds.rounded())) ms")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .frame(width: 60, alignment: .trailing)
+                    }
                 }
             }
-
-            Toggle("Inverser l'axe vertical", isOn: $prefs.invertMouseLookY)
         }
         .formStyle(.grouped)
+    }
+}
+
+private struct MultiplierSliderRow: View {
+    let title: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+
+    var body: some View {
+        LabeledContent(title) {
+            HStack(spacing: 10) {
+                Slider(value: $value, in: range, step: 0.1)
+                    .frame(width: 180)
+                Text(formatMultiplier(value))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .frame(width: 44, alignment: .trailing)
+            }
+        }
     }
 }
 
