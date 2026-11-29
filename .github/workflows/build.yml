@@ -1,0 +1,36 @@
+name: Build Roomcraft
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  core-tests:
+    runs-on: ubuntu-latest
+    container:
+      image: swift:6.0-noble
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run RoomcraftCore tests on Linux
+        run: swift test
+
+  build-macos:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test SwiftPM on macOS
+        run: swift test
+      - name: Build RoomcraftApp (Release arm64)
+        run: swift build -c release --product RoomcraftApp
+      - name: Package Roomcraft.app
+        run: ./scripts/package-macos-app.sh
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Roomcraft-macos-arm64
+          path: dist/Roomcraft-macos-arm64.zip
