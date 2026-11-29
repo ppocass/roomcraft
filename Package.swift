@@ -3,6 +3,7 @@ import PackageDescription
 
 var products: [Product] = [
     .library(name: "RoomcraftCore", targets: ["RoomcraftCore"]),
+    .executable(name: "roomcraft", targets: ["RoomcraftCLI"]),
 ]
 
 var targets: [Target] = [
@@ -12,6 +13,11 @@ var targets: [Target] = [
             .product(name: "ZIPFoundation", package: "ZIPFoundation"),
         ],
         path: "Sources/RoomcraftCore"
+    ),
+    .executableTarget(
+        name: "RoomcraftCLI",
+        dependencies: ["RoomcraftCore"],
+        path: "Sources/RoomcraftCLI"
     ),
     .testTarget(
         name: "RoomcraftCoreTests",
