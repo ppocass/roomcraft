@@ -599,7 +599,10 @@ enum PlanGeometryMath {
         return nil
     }
 
-    /// Hit-tests in priority order: furniture > doorOrWindow > label > dimensionLine > wall > room.
+    /// Hit-tests in priority order: furniture > doorOrWindow > the thin line / text of dimension lines and labels >
+    /// wall > room > then the frame of a selected group and the full text box of labels and dimension lines.
+    /// Dimension lines and labels are tested before walls only along their own stroke or text (4 px), so a click on
+    /// their line or text stays precise while a click elsewhere on the wall or the room selects the wall or the room.
     /// Pieces belonging to a furnitureGroup resolve to their outermost group id.
     static func hitTest(
         worldPoint: PlanPoint,
@@ -631,38 +634,27 @@ enum PlanGeometryMath {
             }
         }
 
-        // 2b. Selected top-level group bounding box (clicking inside a group's dashed frame)
-        for group in scene.groups.reversed() where scene.topLevelGroupIds.contains(group.id) && selectedIds.contains(group.id) {
-            let adjusted = pieceOverrides[group.id]?.applied(to: group) ?? group
-            if groupContains(adjusted, point: worldPoint, tolerance: pieceTolerance) {
-                return group.id
-            }
+        // 3. Dimension lines: their line and end ticks only (4 px), so a cote drawn over a wall stays clickable.
+        let dimTolerance = 4.0 / safeScale
+        for dim in scene.dimensionLines.reversed() {
+            let p1 = dimensionLineStart(dim, overrides: dimensionOverrides)
+            let p2 = dimensionLineEnd(dim, overrides: dimensionOverrides)
+            guard hitDimensionLine(worldPoint, p1: p1, p2: p2, tolerance: dimTolerance) else { continue }
+            return dim.id
         }
 
-        // 3. Labels
+        // 4. Labels: their text only
         for label in scene.labels.reversed() {
-            let pos = labelOverrides[label.id] ?? PlanPoint(x: label.x, y: label.y)
-            let halfW = max(24.0, Double(max(label.text.count, 3)) * 3.6) / safeScale
-            let halfH = 11.0 / safeScale
-            if abs(worldPoint.x - pos.x) <= halfW && abs(worldPoint.y - pos.y) <= halfH {
+            if hitLabel(worldPoint, label: label, overrides: labelOverrides, scale: safeScale) {
                 return label.id
             }
         }
 
-        // 4. Dimension lines
-        let dimTolerance = 7.0 / safeScale
-        for dim in scene.dimensionLines.reversed() {
-            let seg = dimensionOverrides[dim.id] ?? PlanSegmentOverride(start: dim.start, end: dim.end)
-            let dx = seg.end.x - seg.start.x
-            let dy = seg.end.y - seg.start.y
-            let length = hypot(dx, dy)
-            guard length > 1e-6 else { continue }
-            let nx = -dy / length
-            let ny = dx / length
-            let p1 = PlanPoint(x: seg.start.x + dim.offset * nx, y: seg.start.y + dim.offset * ny)
-            let p2 = PlanPoint(x: seg.end.x + dim.offset * nx, y: seg.end.y + dim.offset * ny)
-            if distanceToSegment(point: worldPoint, a: p1, b: p2) <= dimTolerance {
-                return dim.id
+        // 4b. Selected top-level group bounding box (clicking inside a group's dashed frame)
+        for group in scene.groups.reversed() where scene.topLevelGroupIds.contains(group.id) && selectedIds.contains(group.id) {
+            let adjusted = pieceOverrides[group.id]?.applied(to: group) ?? group
+            if groupContains(adjusted, point: worldPoint, tolerance: pieceTolerance) {
+                return group.id
             }
         }
 
@@ -683,7 +675,101 @@ enum PlanGeometryMath {
             }
         }
 
+        // 7. Dimension lines body and labels text box (fallback when they do not cover a wall or a room)
+        for dim in scene.dimensionLines.reversed() {
+            let p1 = dimensionLineStart(dim, overrides: dimensionOverrides)
+            let p2 = dimensionLineEnd(dim, overrides: dimensionOverrides)
+            if hitDimensionLine(worldPoint, p1: p1, p2: p2, tolerance: 7.0 / safeScale) {
+                return dim.id
+            }
+        }
+        for label in scene.labels.reversed() {
+            if hitLabelBox(worldPoint, label: label, overrides: labelOverrides, scale: safeScale) {
+                return label.id
+            }
+        }
+
         return nil
+    }
+
+    /// First point of the measurement line of a dimension line, with preview overrides applied.
+    private static func dimensionLineStart(
+        _ dim: HomeDimensionLine,
+        overrides: [String: PlanSegmentOverride]
+    ) -> PlanPoint {
+        let seg = overrides[dim.id] ?? PlanSegmentOverride(start: dim.start, end: dim.end)
+        let dx = seg.end.x - seg.start.x
+        let dy = seg.end.y - seg.start.y
+        let length = hypot(dx, dy)
+        guard length > 1e-6 else { return seg.start }
+        return PlanPoint(x: seg.start.x - dy / length * dim.offset, y: seg.start.y + dx / length * dim.offset)
+    }
+
+    /// Second point of the measurement line of a dimension line, with preview overrides applied.
+    private static func dimensionLineEnd(
+        _ dim: HomeDimensionLine,
+        overrides: [String: PlanSegmentOverride]
+    ) -> PlanPoint {
+        let seg = overrides[dim.id] ?? PlanSegmentOverride(start: dim.start, end: dim.end)
+        let dx = seg.end.x - seg.start.x
+        let dy = seg.end.y - seg.start.y
+        let length = hypot(dx, dy)
+        guard length > 1e-6 else { return seg.end }
+        return PlanPoint(x: seg.end.x - dy / length * dim.offset, y: seg.end.y + dx / length * dim.offset)
+    }
+
+    /// True when the point is on the measurement line or on one of its two end ticks.
+    private static func hitDimensionLine(
+        _ point: PlanPoint,
+        p1: PlanPoint,
+        p2: PlanPoint,
+        tolerance: Double
+    ) -> Bool {
+        if distanceToSegment(point: point, a: p1, b: p2) <= tolerance {
+            return true
+        }
+        let tick = tolerance * 2.0
+        for origin in [p1, p2] {
+            let dx = origin.x - point.x
+            let dy = origin.y - point.y
+            if hypot(dx, dy) <= tick {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Bounding half sizes of a label, in cm.
+    private static func labelHalfExtents(_ label: HomeLabel, scale: Double) -> (halfW: Double, halfH: Double) {
+        let halfW = max(24.0, Double(max(label.text.count, 3)) * 3.6) / scale
+        let halfH = 11.0 / scale
+        return (halfW, halfH)
+    }
+
+    /// True when the point is on the text of the label (its text box shrunk by the 4 px tolerance).
+    private static func hitLabel(
+        _ point: PlanPoint,
+        label: HomeLabel,
+        overrides: [String: PlanPoint],
+        scale: Double
+    ) -> Bool {
+        let pos = overrides[label.id] ?? PlanPoint(x: label.x, y: label.y)
+        let extents = labelHalfExtents(label, scale: scale)
+        let margin = 4.0 / scale
+        return abs(point.x - pos.x) <= max(0.0, extents.halfW - margin)
+            && abs(point.y - pos.y) <= max(0.0, extents.halfH - margin)
+    }
+
+    /// True when the point is anywhere in the text box of the label.
+    private static func hitLabelBox(
+        _ point: PlanPoint,
+        label: HomeLabel,
+        overrides: [String: PlanPoint],
+        scale: Double
+    ) -> Bool {
+        let pos = overrides[label.id] ?? PlanPoint(x: label.x, y: label.y)
+        let extents = labelHalfExtents(label, scale: scale)
+        return abs(point.x - pos.x) <= extents.halfW && abs(point.y - pos.y) <= extents.halfH
     }
 
     // MARK: - Marquee Rect Intersection

@@ -21,6 +21,8 @@ struct PlanEditElementSheet: View {
             RoomEditSheet(room: room, store: store, onDismiss: onDismiss)
         case .label(let label):
             LabelEditSheet(label: label, store: store, onDismiss: onDismiss)
+        case .dimensionLine(let dim):
+            DimensionLineEditSheet(dimensionLine: dim, store: store, onDismiss: onDismiss)
         }
     }
 }
@@ -556,6 +558,95 @@ private struct LabelEditSheet: View {
     }
 }
 
+/// Édition d'une cote : longueur du trait de mesure (les extrémités restent sur leur direction) et décalage.
+private struct DimensionLineEditSheet: View {
+    let dimensionLine: HomeDimensionLine
+    @ObservedObject var store: HomeStore
+    let onDismiss: () -> Void
+
+    @State private var lengthText: String
+    @State private var offsetText: String
+    @FocusState private var focus: Field?
+
+    private enum Field: Hashable {
+        case length, offset
+    }
+
+    init(dimensionLine: HomeDimensionLine, store: HomeStore, onDismiss: @escaping () -> Void) {
+        self.dimensionLine = dimensionLine
+        self.store = store
+        self.onDismiss = onDismiss
+        let length = hypot(
+            dimensionLine.end.x - dimensionLine.start.x,
+            dimensionLine.end.y - dimensionLine.start.y
+        )
+        _lengthText = State(initialValue: PlanFormatters.numberField(length))
+        _offsetText = State(initialValue: PlanFormatters.numberField(dimensionLine.offset))
+    }
+
+    private var canSubmit: Bool {
+        (PlanFormatters.parseNumber(lengthText) ?? 0) > 0 && PlanFormatters.parseNumber(offsetText) != nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Modifier la cote")
+                .font(.headline)
+
+            Form {
+                TextField("Longueur (cm)", text: $lengthText)
+                    .focused($focus, equals: .length)
+                    .onSubmit { applyAndDismiss() }
+                TextField("Décalage (cm)", text: $offsetText)
+                    .focused($focus, equals: .offset)
+                    .onSubmit { applyAndDismiss() }
+            }
+            .formStyle(.grouped)
+
+            HStack {
+                Spacer()
+                Button("Annuler") { onDismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Valider") { applyAndDismiss() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!canSubmit)
+            }
+        }
+        .padding(18)
+        .frame(width: 360)
+        .onChange(of: focus) { oldValue, newValue in
+            if oldValue != nil, newValue == nil {
+                applyAndDismiss()
+            }
+        }
+    }
+
+    private func applyAndDismiss() {
+        guard let length = PlanFormatters.parseNumber(lengthText), length > 0,
+              let offset = PlanFormatters.parseNumber(offsetText) else {
+            return
+        }
+        let dimId = dimensionLine.id
+        let start = dimensionLine.start
+        let end = dimensionLine.end
+        let dx = end.x - start.x
+        let dy = end.y - start.y
+        let currentLength = hypot(dx, dy)
+        let ux = currentLength > 1e-6 ? dx / currentLength : 1.0
+        let uy = currentLength > 1e-6 ? dy / currentLength : 0.0
+        let nextEnd = PlanPoint(x: start.x + ux * length, y: start.y + uy * length)
+
+        store.apply("Modifier la cote") { doc in
+            try doc.updateElement(id: dimId) { el in
+                el.setAttribute("xEnd", sh3dNumber(nextEnd.x))
+                el.setAttribute("yEnd", sh3dNumber(nextEnd.y))
+                el.setAttribute("offset", sh3dNumber(offset))
+            }
+        }
+        onDismiss()
+    }
+}
+
 // MARK: - Wall Segment Numerical Input Sheet (Entrée during Wall Tool)
 
 struct WallSegmentInputSheet: View {
@@ -660,6 +751,16 @@ struct InlineLabelEditorOverlay: View {
         .position(clampedPosition)
         .onAppear {
             isFocused = true
+            // The field gets the focus after the Task launched by the click: tell the coordinator so the menus
+            // (Coller, Annuler...) switch to the text first responder right away.
+            Task { @MainActor in
+                AppCoordinator.shared.refreshWindowAndResponderState()
+            }
+        }
+        .onDisappear {
+            Task { @MainActor in
+                AppCoordinator.shared.refreshWindowAndResponderState()
+            }
         }
     }
 }

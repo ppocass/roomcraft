@@ -119,6 +119,12 @@ struct PlanEditorView: View {
     @State private var isInspectorVisible = true
     @State private var autoScrollTask: Task<Void, Never>?
     @State private var appActivationTick = 0
+    /// NSPasteboard.changeCount at the last check: any copy in any window changes it, so "Coller" availability is
+    /// recomputed from the real pasteboard and not from a per-window counter.
+    @State private var pasteboardChangeCount = NSPasteboard.general.changeCount
+    @State private var pasteboardWatchTask: Task<Void, Never>?
+    /// Last screen position of the cursor over the canvas, reused when a modifier key changes without movement.
+    @State private var lastCanvasMousePoint: CGPoint?
 
     private var combinedOverlayPreview: PlanOverlayPreview {
         var preview = drawingController.overlayPreview(wallThickness: prefs.newWallThickness)
@@ -239,10 +245,20 @@ struct PlanEditorView: View {
                 viewState.fitToPlan(size: viewState.canvasSize, markUserAdjusted: false)
             }
             registerSnapshotProvider()
+            startPasteboardWatch()
+            // A "Modifier..." request made before this Plan window existed is applied now that the scene is built.
+            if let pendingId = store.editRequest {
+                handleEditRequest(pendingId)
+            }
         }
         .onDisappear {
             autoScrollTask?.cancel()
             autoScrollTask = nil
+            pasteboardWatchTask?.cancel()
+            pasteboardWatchTask = nil
+            dragController.cancelActiveGesture()
+            drawingController.resetAll()
+            store.snapshotProviders[.plan] = nil
         }
         .onChange(of: store.revision) { _, newRevision in
             dragController.handleRevisionChange(newRevision, store: store)
@@ -254,11 +270,19 @@ struct PlanEditorView: View {
         .onChange(of: store.lastError) { _, _ in
             dragController.clearPendingOverridesOnError()
         }
+        .onChange(of: store.editRequest) { _, id in
+            handleEditRequest(id)
+        }
         .onChange(of: dragController.needsAutoScrollTimer) { _, needed in
             updateAutoScrollLoop(active: needed)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             appActivationTick &+= 1
+            refreshPasteboardState()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeMainNotification)) { _ in
+            // Another Plan window may have copied or pasted: recompute "Coller" from the real pasteboard.
+            refreshPasteboardState()
         }
         .sheet(item: $viewState.editingElement) { element in
             PlanEditElementSheet(element: element, store: store) {
@@ -398,6 +422,7 @@ struct PlanEditorView: View {
                 dragController.handleRotateEnded(cancelled: cancelled, scene: viewState.scene, store: store)
             },
             onMouseDown: { point, clickCount, shift, cmd in
+                lastCanvasMousePoint = point
                 switch viewState.toolMode {
                 case .select:
                     let result = dragController.handleMouseDown(
@@ -445,6 +470,7 @@ struct PlanEditorView: View {
                 }
             },
             onMouseMoved: { point, cmd in
+                lastCanvasMousePoint = point
                 if viewState.toolMode == .select {
                     dragController.updateHover(
                         screenPoint: point,
@@ -476,6 +502,16 @@ struct PlanEditorView: View {
                         scene: viewState.scene,
                         store: store
                     )
+                } else if drawingController.hasActiveTrace,
+                          let lastPoint = lastCanvasMousePoint {
+                    // Cmd pressé/relâché sans bouger : l'aimantation de l'aperçu est recalculée à la même position.
+                    drawingController.handleMouseMoved(
+                        screenPoint: lastPoint,
+                        commandPressed: cmd,
+                        mode: viewState.toolMode,
+                        viewport: viewState.viewport,
+                        scene: viewState.scene
+                    )
                 }
             },
             onMoveByStep: { dx, dy in
@@ -487,7 +523,7 @@ struct PlanEditorView: View {
                     return
                 }
                 if drawingController.hasActiveTrace {
-                    drawingController.handleEscape(scene: viewState.scene, store: store)
+                    drawingController.handleEscape()
                     return
                 }
                 if viewState.toolMode != .select {
@@ -580,13 +616,23 @@ struct PlanEditorView: View {
         return pieceId
     }
 
+    /// True when the selection contains furniture pieces or groups (the only elements that can turn).
+    private var selectionHasFurniture: Bool {
+        dragController.selectionContainsFurniture(
+            selection: store.selection,
+            scene: viewState.scene,
+            home: store.document.home
+        )
+    }
+
     private var currentPlanActions: PlanCommandActions {
-        _ = dragController.pasteboardRevision
+        _ = pasteboardChangeCount
         _ = appActivationTick
         let recipeId = editableRecipePieceId
         let singleEditable: PlanEditableElement? = store.selection.count == 1
             ? store.selection.first.flatMap { dragController.editableElement(for: $0, in: viewState.scene) }
             : nil
+        let hasFurniture = selectionHasFurniture
 
         return PlanCommandActions(
             currentTool: viewState.toolMode.rawValue,
@@ -596,10 +642,13 @@ struct PlanEditorView: View {
                 }
             },
             selectionCount: store.selection.count,
+            // Read after the tick so SwiftUI re-evaluates the menu state when the pasteboard changes.
             canPaste: dragController.canPasteFromPasteboard(),
             canGroup: dragController.canGroupSelection(selection: store.selection, scene: viewState.scene),
             canUngroup: dragController.canUngroupSelection(selection: store.selection, scene: viewState.scene),
             canEditRecipe: recipeId != nil,
+            canModify: singleEditable != nil,
+            canRotate: hasFurniture,
             cut: { dragController.cutSelection(store: store) },
             copy: { _ = dragController.copySelection(store: store) },
             paste: { dragController.pasteFromPasteboard(store: store, scene: viewState.scene) },
@@ -645,6 +694,58 @@ struct PlanEditorView: View {
                 }
                 try? await Task.sleep(for: .milliseconds(16))
             }
+        }
+    }
+
+    /// Another window (e.g. the 3D context menu "Modifier...") asked the Plan window to edit this element: bring the
+    /// Plan window forward, select the element, open its "Modifier" sheet and clear the request.
+    private func handleEditRequest(_ id: String?) {
+        guard let id else { return }
+        store.editRequest = nil
+        if let planWindow = AppCoordinator.shared.window(for: store.id, kind: .plan) {
+            planWindow.makeKeyAndOrderFront(nil)
+        }
+        store.selection = [id]
+        guard let editable = dragController.editableElement(for: id, in: viewState.scene) else { return }
+        viewState.editingElement = editable
+    }
+
+    /// Id of the label (text) or dimension line (cote) under the click, or nil. The plan hit-test already returns
+    /// them before walls and rooms when the click is on their text or their thin line (4 px).
+    private func hitLabelOrDimensionLine(worldPoint: PlanPoint) -> String? {
+        guard let id = PlanGeometryMath.hitTest(
+            worldPoint: worldPoint,
+            scene: viewState.scene,
+            scale: viewState.viewport.scale,
+            pieceOverrides: dragController.activePieceOverrides,
+            wallOverrides: dragController.activeWallOverrides,
+            roomOverrides: dragController.activeRoomOverrides,
+            labelOverrides: dragController.activeLabelOverrides,
+            dimensionOverrides: dragController.activeDimensionOverrides,
+            selectedIds: []
+        ) else { return nil }
+        guard dragController.editableElement(for: id, in: viewState.scene) != nil else { return nil }
+        let isLabel = viewState.scene.labels.contains { $0.id == id }
+        let isDimension = viewState.scene.dimensionLines.contains { $0.id == id }
+        return isLabel || isDimension ? id : nil
+    }
+
+    /// Checks NSPasteboard.changeCount every 0.5 s so the menu availability follows the real clipboard.
+    private func startPasteboardWatch() {
+        pasteboardWatchTask?.cancel()
+        pasteboardWatchTask = Task { @MainActor in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled else { return }
+                refreshPasteboardState()
+            }
+        }
+    }
+
+    private func refreshPasteboardState() {
+        let count = NSPasteboard.general.changeCount
+        if count != pasteboardChangeCount {
+            pasteboardChangeCount = count
         }
     }
 
@@ -735,6 +836,9 @@ struct PlanEditorView: View {
             selectedIds: store.selection
         )
 
+        // A label or a dimension line gets its own "Modifier..." (label / cote sheet), with the same clipboard items.
+        let hitLabelId = hitLabelOrDimensionLine(worldPoint: worldPoint)
+
         if let hitId {
             if !store.selection.contains(hitId) {
                 store.selection = [hitId]
@@ -757,6 +861,32 @@ struct PlanEditorView: View {
 
         let canPaste = dragController.canPasteFromPasteboard()
 
+        if let hitLabelId,
+           let editable = dragController.editableElement(for: hitLabelId, in: viewState.scene) {
+            addItem("Modifier...", enabled: true) {
+                viewState.editingElement = editable
+            }
+
+            menu.addItem(.separator())
+
+            addItem("Couper", enabled: true) {
+                dragController.cutSelection(store: store)
+            }
+            addItem("Copier", enabled: true) {
+                _ = dragController.copySelection(store: store)
+            }
+            addItem("Coller", enabled: canPaste) {
+                dragController.pasteFromPasteboard(store: store, scene: viewState.scene)
+            }
+            addItem("Dupliquer", enabled: true) {
+                dragController.duplicateSelection(store: store)
+            }
+            addItem("Supprimer", enabled: true) {
+                dragController.deleteSelection(store: store)
+            }
+            return menu
+        }
+
         if hitId != nil {
             let singleEditable: PlanEditableElement? = store.selection.count == 1
                 ? store.selection.first.flatMap { dragController.editableElement(for: $0, in: viewState.scene) }
@@ -764,8 +894,7 @@ struct PlanEditorView: View {
             let hasSelection = !store.selection.isEmpty
             let canGroup = dragController.canGroupSelection(selection: store.selection, scene: viewState.scene)
             let canUngroup = dragController.canUngroupSelection(selection: store.selection, scene: viewState.scene)
-            let hasSelectedPieceOrGroup = viewState.scene.pieces.contains { store.selection.contains($0.id) }
-                || viewState.scene.groups.contains { store.selection.contains($0.id) }
+            let hasSelectedPieceOrGroup = selectionHasFurniture
             let recipePieceId = editableRecipePieceId
 
             addItem("Modifier...", enabled: singleEditable != nil) {

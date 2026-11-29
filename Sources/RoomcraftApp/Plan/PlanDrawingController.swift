@@ -78,10 +78,9 @@ final class PlanDrawingController: ObservableObject {
         pendingLabelPlacement = nil
     }
 
-    func handleEscape(scene: LevelSceneData, store: HomeStore) {
-        if wallChainPoints.count >= 2 {
-            commitWallChain(scene: scene, store: store)
-        }
+    /// Échap annule le tracé en cours (murs, pièces, cotes, texte) sans rien ajouter au document.
+    /// La validation reste le double-clic, la fermeture de boucle ou Entrée.
+    func handleEscape() {
         resetAll()
     }
 
