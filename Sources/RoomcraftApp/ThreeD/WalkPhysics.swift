@@ -13,12 +13,17 @@ struct WalkFrameState: Sendable {
     var yaw: Double
     var pitch: Double
     var forward: Vec3
+    var fieldOfView: Double
+    var isFlying: Bool
+    var isSprinting: Bool
 }
 
 struct WalkWallOpening: Sendable {
     var pieceId: String
     var s0: Double
     var s1: Double
+    var minY: Double
+    var maxY: Double
 }
 
 struct WalkPolygonCollider: Sendable {
@@ -76,6 +81,11 @@ struct WalkFurnitureCollider: Sendable {
     var maxY: Double
 }
 
+struct WalkDoorCollider: Sendable {
+    var pieceId: String
+    var box: WalkFurnitureCollider
+}
+
 struct WalkLevelFloor: Sendable {
     var id: String
     var elevation: Double
@@ -83,14 +93,67 @@ struct WalkLevelFloor: Sendable {
 
 struct WalkRoomFloor: Sendable {
     var points: [PlanPoint]
+    var minX: Double
+    var maxX: Double
+    var minZ: Double
+    var maxZ: Double
     var elevation: Double
+
+    init(points: [PlanPoint], elevation: Double) {
+        self.points = points
+        self.elevation = elevation
+        var loX = Double.infinity
+        var hiX = -Double.infinity
+        var loZ = Double.infinity
+        var hiZ = -Double.infinity
+        for p in points {
+            if p.x < loX { loX = p.x }
+            if p.x > hiX { hiX = p.x }
+            if p.y < loZ { loZ = p.y }
+            if p.y > hiZ { hiZ = p.y }
+        }
+        self.minX = loX
+        self.maxX = hiX
+        self.minZ = loZ
+        self.maxZ = hiZ
+    }
+}
+
+struct WalkRoomCeiling: Sendable {
+    var points: [PlanPoint]
+    var minX: Double
+    var maxX: Double
+    var minZ: Double
+    var maxZ: Double
+    var elevation: Double
+
+    init(points: [PlanPoint], elevation: Double) {
+        self.points = points
+        self.elevation = elevation
+        var loX = Double.infinity
+        var hiX = -Double.infinity
+        var loZ = Double.infinity
+        var hiZ = -Double.infinity
+        for p in points {
+            if p.x < loX { loX = p.x }
+            if p.x > hiX { hiX = p.x }
+            if p.y < loZ { loZ = p.y }
+            if p.y > hiZ { hiZ = p.y }
+        }
+        self.minX = loX
+        self.maxX = hiX
+        self.minZ = loZ
+        self.maxZ = hiZ
+    }
 }
 
 struct WalkCollisionWorld: Sendable {
     var wallSpecs: [WalkWallSpec]
     var furnitureColliders: [WalkFurnitureCollider]
+    var doorColliders: [WalkDoorCollider]
     var levelsSorted: [WalkLevelFloor]
     var roomFloors: [WalkRoomFloor]
+    var roomCeilings: [WalkRoomCeiling]
     var interactiveKinds: [String: WalkInteractiveKind]
     var spawnPosition: Vec3
     var spawnYaw: Double
@@ -98,8 +161,10 @@ struct WalkCollisionWorld: Sendable {
     static let empty = WalkCollisionWorld(
         wallSpecs: [],
         furnitureColliders: [],
+        doorColliders: [],
         levelsSorted: [],
         roomFloors: [],
+        roomCeilings: [],
         interactiveKinds: [:],
         spawnPosition: Vec3(x: 0, y: 0, z: 0),
         spawnYaw: -.pi * 0.5
@@ -128,10 +193,10 @@ struct WalkCollisionWorld: Sendable {
                 && $0.width > 0
                 && $0.depth > 0
                 && $0.height > 0
-                && $0.elevation <= 40.0
         }
 
         var wallSpecs: [WalkWallSpec] = []
+        var matchedDoorIds: Set<String> = []
         for wall in snapshot.walls {
             guard let outline = outlines[wall.id], outline.count >= 3 else { continue }
             let baseY = wall.level.flatMap { levelsById[$0]?.elevation } ?? 0.0
@@ -143,7 +208,15 @@ struct WalkCollisionWorld: Sendable {
 
             var openings: [WalkWallOpening] = []
             if isStraight {
-                openings = matchingDoorOpenings(wall: wall, outline: outline, doors: doorPieces)
+                openings = matchingDoorOpenings(
+                    wall: wall,
+                    outline: outline,
+                    baseY: baseY,
+                    doors: doorPieces
+                )
+                for op in openings {
+                    matchedDoorIds.insert(op.pieceId)
+                }
             }
 
             wallSpecs.append(
@@ -161,53 +234,51 @@ struct WalkCollisionWorld: Sendable {
         }
 
         var furnitureColliders: [WalkFurnitureCollider] = []
+        var doorColliders: [WalkDoorCollider] = []
         var interactiveKinds: [String: WalkInteractiveKind] = [:]
 
         for piece in snapshot.pieces where piece.visible {
             if piece.kind == .doorOrWindow {
                 interactiveKinds[piece.id] = .doorOrWindow
+                if !matchedDoorIds.contains(piece.id),
+                   piece.width > 0, piece.depth > 0, piece.height > 0 {
+                    let baseY = piece.level.flatMap { levelsById[$0]?.elevation } ?? 0.0
+                    doorColliders.append(
+                        WalkDoorCollider(
+                            pieceId: piece.id,
+                            box: makeOBB(piece: piece, baseY: baseY)
+                        )
+                    )
+                }
+                continue
             } else if piece.kind == .light {
                 interactiveKinds[piece.id] = .light
+                continue
             }
 
             guard piece.kind == .furniture || piece.kind == .shelfUnit else { continue }
-            guard piece.height > 40.0, piece.width > 0, piece.depth > 0 else { continue }
+            guard piece.width > 0, piece.depth > 0, piece.height > 0 else { continue }
 
             let baseY = piece.level.flatMap { levelsById[$0]?.elevation } ?? 0.0
-            let minY = baseY + piece.elevation
-            let maxY = minY + piece.height
-            let cosA = cos(piece.angle)
-            let sinA = sin(piece.angle)
-            let halfW = piece.width * 0.5
-            let halfD = piece.depth * 0.5
-            let extX = abs(cosA) * halfW + abs(sinA) * halfD
-            let extZ = abs(sinA) * halfW + abs(cosA) * halfD
-
-            furnitureColliders.append(
-                WalkFurnitureCollider(
-                    center: PlanPoint(x: piece.x, y: piece.y),
-                    uX: PlanPoint(x: cosA, y: sinA),
-                    uZ: PlanPoint(x: -sinA, y: cosA),
-                    halfW: halfW,
-                    halfD: halfD,
-                    minX: piece.x - extX,
-                    maxX: piece.x + extX,
-                    minZ: piece.y - extZ,
-                    maxZ: piece.y + extZ,
-                    minY: minY,
-                    maxY: maxY
-                )
-            )
+            furnitureColliders.append(makeOBB(piece: piece, baseY: baseY))
         }
 
         let levelsSorted = snapshot.levels
             .sorted { $0.elevation < $1.elevation }
             .map { WalkLevelFloor(id: $0.id, elevation: $0.elevation) }
 
-        let roomFloors = snapshot.rooms.compactMap { room -> WalkRoomFloor? in
-            guard room.points.count >= 3 else { return nil }
-            let elev = room.level.flatMap { levelsById[$0]?.elevation } ?? 0.0
-            return WalkRoomFloor(points: room.points, elevation: elev)
+        var roomFloors: [WalkRoomFloor] = []
+        var roomCeilings: [WalkRoomCeiling] = []
+        for room in snapshot.rooms where room.points.count >= 3 {
+            let level = room.level.flatMap { levelsById[$0] }
+            let floorY = level?.elevation ?? 0.0
+            let ceilingY = floorY + (level?.height ?? defaultWallHeight)
+            if room.floorVisible {
+                roomFloors.append(WalkRoomFloor(points: room.points, elevation: floorY))
+            }
+            if room.ceilingVisible {
+                roomCeilings.append(WalkRoomCeiling(points: room.points, elevation: ceilingY))
+            }
         }
 
         let spawn = computeSpawnPosition(
@@ -227,11 +298,37 @@ struct WalkCollisionWorld: Sendable {
         return WalkCollisionWorld(
             wallSpecs: wallSpecs,
             furnitureColliders: furnitureColliders,
+            doorColliders: doorColliders,
             levelsSorted: levelsSorted,
             roomFloors: roomFloors,
+            roomCeilings: roomCeilings,
             interactiveKinds: interactiveKinds,
             spawnPosition: spawn,
             spawnYaw: spawnYaw
+        )
+    }
+
+    private static func makeOBB(piece: HomePiece, baseY: Double) -> WalkFurnitureCollider {
+        let minY = baseY + piece.elevation
+        let maxY = minY + piece.height
+        let cosA = cos(piece.angle)
+        let sinA = sin(piece.angle)
+        let halfW = piece.width * 0.5
+        let halfD = piece.depth * 0.5
+        let extX = abs(cosA) * halfW + abs(sinA) * halfD
+        let extZ = abs(sinA) * halfW + abs(cosA) * halfD
+        return WalkFurnitureCollider(
+            center: PlanPoint(x: piece.x, y: piece.y),
+            uX: PlanPoint(x: cosA, y: sinA),
+            uZ: PlanPoint(x: -sinA, y: cosA),
+            halfW: halfW,
+            halfD: halfD,
+            minX: piece.x - extX,
+            maxX: piece.x + extX,
+            minZ: piece.y - extZ,
+            maxZ: piece.y + extZ,
+            minY: minY,
+            maxY: maxY
         )
     }
 
@@ -250,26 +347,149 @@ struct WalkCollisionWorld: Sendable {
         return result
     }
 
-    func floorElevation(atX x: Double, z: Double, feetY: Double) -> Double {
-        let p = PlanPoint(x: x, y: z)
-        var bestRoomElev: Double?
-        var bestDist = Double.infinity
-        for room in roomFloors where room.elevation <= feetY + 45.0 {
-            if Polygon2D.contains(room.points, p) {
-                let d = abs(feetY - room.elevation)
-                if d < bestDist {
-                    bestDist = d
-                    bestRoomElev = room.elevation
-                }
+    func ceilingElevation(atX x: Double, z: Double, prevHeadY: Double, radius: Double) -> Double {
+        let supportRadius = max(1.0, radius - 0.1)
+        let rSq = supportRadius * supportRadius
+        var lowest = Double.infinity
+
+        for ceiling in roomCeilings {
+            guard ceiling.elevation >= prevHeadY - 1.0 && ceiling.elevation < lowest else { continue }
+            if Self.circleOverlapsPolygon(
+                x: x,
+                z: z,
+                radius: supportRadius,
+                radiusSq: rSq,
+                points: ceiling.points,
+                minX: ceiling.minX,
+                maxX: ceiling.maxX,
+                minZ: ceiling.minZ,
+                maxZ: ceiling.maxZ
+            ) {
+                lowest = ceiling.elevation
             }
         }
-        if let bestRoomElev {
-            return bestRoomElev
+
+        for box in furnitureColliders {
+            guard box.minY >= prevHeadY - 1.0 && box.minY < lowest else { continue }
+            if Self.circleOverlapsOBB(x: x, z: z, radius: supportRadius, radiusSq: rSq, box: box) {
+                lowest = box.minY
+            }
         }
-        if let level = levelsSorted.last(where: { $0.elevation <= feetY + 45.0 }) {
-            return level.elevation
+
+        return lowest
+    }
+
+    func floorElevation(
+        atX x: Double,
+        z: Double,
+        feetY: Double,
+        stepHeight: Double,
+        ceilingLimitY: Double,
+        playerHeight: Double,
+        radius: Double
+    ) -> Double {
+        let maxStepY = feetY + stepHeight
+        let supportRadius = max(1.0, radius - 0.1)
+        let rSq = supportRadius * supportRadius
+        var bestY = levelsSorted.first?.elevation ?? 0.0
+
+        for room in roomFloors {
+            guard room.elevation > bestY && room.elevation <= maxStepY else { continue }
+            guard room.elevation <= feetY + 1e-3 || room.elevation + playerHeight <= ceilingLimitY + 1e-3 else {
+                continue
+            }
+            if Self.circleOverlapsPolygon(
+                x: x,
+                z: z,
+                radius: supportRadius,
+                radiusSq: rSq,
+                points: room.points,
+                minX: room.minX,
+                maxX: room.maxX,
+                minZ: room.minZ,
+                maxZ: room.maxZ
+            ) {
+                bestY = room.elevation
+            }
         }
-        return levelsSorted.first?.elevation ?? 0.0
+
+        for box in furnitureColliders {
+            guard box.maxY > bestY && box.maxY <= maxStepY else { continue }
+            guard box.maxY <= feetY + 1e-3 || box.maxY + playerHeight <= ceilingLimitY + 1e-3 else {
+                continue
+            }
+            if Self.circleOverlapsOBB(x: x, z: z, radius: supportRadius, radiusSq: rSq, box: box) {
+                bestY = box.maxY
+            }
+        }
+
+        return bestY
+    }
+
+    private static func circleOverlapsOBB(
+        x: Double,
+        z: Double,
+        radius: Double,
+        radiusSq: Double,
+        box: WalkFurnitureCollider
+    ) -> Bool {
+        guard x >= box.minX - radius && x <= box.maxX + radius
+            && z >= box.minZ - radius && z <= box.maxZ + radius else {
+            return false
+        }
+        let dx = x - box.center.x
+        let dz = z - box.center.y
+        let lx = dx * box.uX.x + dz * box.uX.y
+        let lz = dx * box.uZ.x + dz * box.uZ.y
+        let cx = min(box.halfW, max(-box.halfW, lx))
+        let cz = min(box.halfD, max(-box.halfD, lz))
+        let rx = lx - cx
+        let rz = lz - cz
+        return (rx * rx + rz * rz) < radiusSq
+    }
+
+    private static func circleOverlapsPolygon(
+        x: Double,
+        z: Double,
+        radius: Double,
+        radiusSq: Double,
+        points: [PlanPoint],
+        minX: Double,
+        maxX: Double,
+        minZ: Double,
+        maxZ: Double
+    ) -> Bool {
+        guard points.count >= 3 else { return false }
+        guard x >= minX - radius && x <= maxX + radius
+            && z >= minZ - radius && z <= maxZ + radius else {
+            return false
+        }
+        if Polygon2D.contains(points, PlanPoint(x: x, y: z)) {
+            return true
+        }
+        for i in 0..<points.count {
+            let a = points[i]
+            let b = points[(i + 1) % points.count]
+            let abx = b.x - a.x
+            let aby = b.y - a.y
+            let lenSq = abx * abx + aby * aby
+            let qx: Double
+            let qy: Double
+            if lenSq > 1e-9 {
+                let t = min(1.0, max(0.0, ((x - a.x) * abx + (z - a.y) * aby) / lenSq))
+                qx = a.x + abx * t
+                qy = a.y + aby * t
+            } else {
+                qx = a.x
+                qy = a.y
+            }
+            let dx = x - qx
+            let dz = z - qy
+            if (dx * dx + dz * dz) < radiusSq {
+                return true
+            }
+        }
+        return false
     }
 
     private static func computeSpawnPosition(
@@ -449,6 +669,7 @@ struct WalkCollisionWorld: Sendable {
     private static func matchingDoorOpenings(
         wall: HomeWall,
         outline: [PlanPoint],
+        baseY: Double,
         doors: [HomePiece]
     ) -> [WalkWallOpening] {
         let dx = wall.end.x - wall.start.x
@@ -478,7 +699,17 @@ struct WalkCollisionWorld: Sendable {
                 if s > sMax { sMax = s }
             }
             if sMax > sMin + 1e-3 {
-                matched.append(WalkWallOpening(pieceId: piece.id, s0: sMin, s1: sMax))
+                let opMinY = baseY + max(0.0, piece.elevation)
+                let opMaxY = opMinY + piece.height
+                matched.append(
+                    WalkWallOpening(
+                        pieceId: piece.id,
+                        s0: sMin,
+                        s1: sMax,
+                        minY: opMinY,
+                        maxY: opMaxY
+                    )
+                )
             }
         }
         return matched
@@ -535,45 +766,82 @@ struct WalkCollisionWorld: Sendable {
         let perpL = PlanPoint(x: (l0.x - spec.start.x) - ux * sL0, y: (l0.y - spec.start.y) - uy * sL0)
         let perpR = PlanPoint(x: (r0.x - spec.start.x) - ux * sR0, y: (r0.y - spec.start.y) - uy * sR0)
 
-        var intervals: [(Double, Double)] = [(sMin, sMax)]
-        for op in openings.sorted(by: { $0.s0 < $1.s0 }) {
-            var next: [(Double, Double)] = []
-            for (a, b) in intervals {
-                if op.s1 <= a + 1e-4 || op.s0 >= b - 1e-4 {
-                    next.append((a, b))
-                } else {
-                    if op.s0 > a + 1e-3 {
-                        next.append((a, op.s0))
-                    }
-                    if op.s1 < b - 1e-3 {
-                        next.append((op.s1, b))
+        var cuts: [Double] = [sMin, sMax]
+        for op in openings {
+            let c0 = min(sMax, max(sMin, op.s0))
+            let c1 = min(sMax, max(sMin, op.s1))
+            if c1 - c0 > 1e-3 {
+                cuts.append(c0)
+                cuts.append(c1)
+            }
+        }
+        cuts.sort()
+
+        var uniqueCuts: [Double] = []
+        for s in cuts {
+            if let last = uniqueCuts.last, abs(s - last) <= 1e-3 {
+                continue
+            }
+            uniqueCuts.append(s)
+        }
+        guard uniqueCuts.count >= 2 else { return [spec.fullPolygon] }
+
+        var result: [WalkPolygonCollider] = []
+        for i in 0..<(uniqueCuts.count - 1) {
+            let a = uniqueCuts[i]
+            let b = uniqueCuts[i + 1]
+            guard b - a > 1e-3 else { continue }
+            let midS = 0.5 * (a + b)
+
+            var yBands: [(Double, Double)] = [(spec.minY, spec.maxY)]
+            for op in openings where op.s0 <= midS && op.s1 >= midS {
+                var next: [(Double, Double)] = []
+                for (y0, y1) in yBands {
+                    if op.maxY <= y0 + 1e-3 || op.minY >= y1 - 1e-3 {
+                        next.append((y0, y1))
+                    } else {
+                        if op.minY > y0 + 1e-3 {
+                            next.append((y0, op.minY))
+                        }
+                        if op.maxY < y1 - 1e-3 {
+                            next.append((op.maxY, y1))
+                        }
                     }
                 }
+                yBands = next
             }
-            intervals = next
-        }
 
-        return intervals.compactMap { a, b in
-            guard b - a > 1e-3 else { return nil }
+            guard !yBands.isEmpty else { continue }
             let pL0 = abs(a - sMin) < 1e-4 ? l0 : PlanPoint(x: spec.start.x + ux * a + perpL.x, y: spec.start.y + uy * a + perpL.y)
             let pR0 = abs(a - sMin) < 1e-4 ? r0 : PlanPoint(x: spec.start.x + ux * a + perpR.x, y: spec.start.y + uy * a + perpR.y)
             let pL1 = abs(b - sMax) < 1e-4 ? l1 : PlanPoint(x: spec.start.x + ux * b + perpL.x, y: spec.start.y + uy * b + perpL.y)
             let pR1 = abs(b - sMax) < 1e-4 ? r1 : PlanPoint(x: spec.start.x + ux * b + perpR.x, y: spec.start.y + uy * b + perpR.y)
-            return WalkPolygonCollider(points: [pL0, pL1, pR1, pR0], minY: spec.minY, maxY: spec.maxY)
+            let pts = [pL0, pL1, pR1, pR0]
+            for (y0, y1) in yBands where y1 - y0 > 1e-3 {
+                result.append(WalkPolygonCollider(points: pts, minY: y0, maxY: y1))
+            }
         }
+        return result
     }
 }
 
-/// Thread-safe first-person movement, collision, and gravity solver.
+/// Thread-safe first-person movement, collision, flight, and gravity solver.
 final class WalkSimulation: @unchecked Sendable {
     static let defaultWalkSpeed: Double = 140.0
-    static let runMultiplier: Double = 2.2
+    static let defaultSprintMultiplier: Double = 1.8
+    static let defaultFlySpeed: Double = 300.0
+    static let flyVerticalMultiplier: Double = 0.75
+    static let defaultStepHeight: Double = 45.0
+    static let defaultJumpHeight: Double = 110.0
     static let eyeHeight: Double = 165.0
+    static let playerHeight: Double = 171.0
     static let playerRadius: Double = 25.0
     static let gravity: Double = 980.0
-    static let jumpVelocity: Double = 350.0
     static let maxPitch: Double = 85.0 * .pi / 180.0
-    static let baseMouseSensitivity: Double = 0.0028
+    static let baseMouseSensitivity: Double = 0.0011
+    static let baseFieldOfView: Double = 65.0
+    static let sprintFieldOfViewBoost: Double = 8.0
+    static let sprintFieldOfViewDuration: Double = 0.2
 
     private let lock = NSLock()
     private var world: WalkCollisionWorld = .empty
@@ -581,26 +849,55 @@ final class WalkSimulation: @unchecked Sendable {
     private var openDoorIds: Set<String> = []
 
     private var walkSpeed: Double = defaultWalkSpeed
-    private var mouseSensitivityFactor: Double = 1.0
+    private var walkSprintMultiplier: Double = defaultSprintMultiplier
+    private var flyEnabled: Bool = true
+    private var flySpeed: Double = defaultFlySpeed
+    private var stepHeight: Double = defaultStepHeight
+    private var jumpHeight: Double = defaultJumpHeight
+    private var mouseSensitivityFactor: Double = 0.45
     private var invertMouseY: Bool = false
 
     private var pressedKeys: Set<UInt16> = []
-    private var isRunning: Bool = false
+    private var isShiftHeld: Bool = false
+    private var isControlHeld: Bool = false
+    private var doubleTapSprintActive: Bool = false
+    private var isFlying: Bool = false
+    private var sprintFovFactor: Double = 0.0
 
     private var pos = Vec3(x: 0, y: 0, z: 0)
     private var verticalVelocity: Double = 0
     private var isGrounded: Bool = true
+    private var lastGroundedY: Double = 0
     private var yaw: Double = -.pi * 0.5
     private var pitch: Double = 0
     private var lastTime: TimeInterval?
     private var hasInitializedSpawn: Bool = false
 
-    func setPreferences(walkSpeed: Double, mouseLookSensitivity: Double, invertMouseLookY: Bool) {
+    func setPreferences(
+        walkSpeed: Double,
+        walkSprintMultiplier: Double = defaultSprintMultiplier,
+        flyEnabled: Bool = true,
+        flySpeed: Double = defaultFlySpeed,
+        stepHeight: Double = defaultStepHeight,
+        jumpHeight: Double = defaultJumpHeight,
+        mouseLookSensitivity: Double,
+        invertMouseLookY: Bool
+    ) {
         lock.lock()
         defer { lock.unlock() }
         self.walkSpeed = max(10.0, walkSpeed)
+        self.walkSprintMultiplier = max(1.0, walkSprintMultiplier)
+        self.flyEnabled = flyEnabled
+        self.flySpeed = max(10.0, flySpeed)
+        self.stepHeight = max(0.0, stepHeight)
+        self.jumpHeight = max(0.0, jumpHeight)
         self.mouseSensitivityFactor = max(0.05, mouseLookSensitivity)
         self.invertMouseY = invertMouseLookY
+        if !flyEnabled && isFlying {
+            isFlying = false
+            verticalVelocity = 0
+            lastGroundedY = pos.y
+        }
     }
 
     func resetTime() {
@@ -620,6 +917,9 @@ final class WalkSimulation: @unchecked Sendable {
             pitch = 0
             verticalVelocity = 0
             isGrounded = true
+            isFlying = false
+            lastGroundedY = pos.y
+            sprintFovFactor = 0.0
             hasInitializedSpawn = true
         }
     }
@@ -635,14 +935,51 @@ final class WalkSimulation: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         self.pressedKeys = keys
-        self.isRunning = isRunning
+        self.isShiftHeld = isRunning
+        self.doubleTapSprintActive = isRunning && keys.contains(WalkKeyCode.forward)
     }
 
-    func applyMouseDelta(dx: Double, dy: Double) {
+    func setInputState(
+        keys: Set<UInt16>,
+        isShiftHeld: Bool,
+        isControlHeld: Bool,
+        doubleTapSprint: Bool
+    ) {
         lock.lock()
         defer { lock.unlock() }
-        let sens = Self.baseMouseSensitivity * mouseSensitivityFactor
-        let ySign = invertMouseY ? 1.0 : -1.0
+        self.pressedKeys = keys
+        self.isShiftHeld = isShiftHeld
+        self.isControlHeld = isControlHeld
+        self.doubleTapSprintActive = doubleTapSprint && keys.contains(WalkKeyCode.forward)
+    }
+
+    func toggleFlying() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard flyEnabled else {
+            isFlying = false
+            return
+        }
+        isFlying.toggle()
+        verticalVelocity = 0
+        if isFlying {
+            isGrounded = false
+        } else {
+            lastGroundedY = pos.y
+        }
+    }
+
+    func applyMouseDelta(
+        dx: Double,
+        dy: Double,
+        sensitivity: Double? = nil,
+        invertY: Bool? = nil
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        let factor = max(0.05, sensitivity ?? mouseSensitivityFactor)
+        let sens = Self.baseMouseSensitivity * factor
+        let ySign = (invertY ?? invertMouseY) ? 1.0 : -1.0
         yaw -= dx * sens
         pitch = min(Self.maxPitch, max(-Self.maxPitch, pitch + ySign * dy * sens))
     }
@@ -684,6 +1021,20 @@ final class WalkSimulation: @unchecked Sendable {
             - (pressedKeys.contains(WalkKeyCode.backward) ? 1.0 : 0.0)
         let rightInput = (pressedKeys.contains(WalkKeyCode.right) ? 1.0 : 0.0)
             - (pressedKeys.contains(WalkKeyCode.left) ? 1.0 : 0.0)
+        let movingForward = forwardInput > 0
+        let isSprinting = movingForward && (isShiftHeld || doubleTapSprintActive)
+
+        let targetFovFactor = isSprinting ? 1.0 : 0.0
+        if dt > 0 {
+            let delta = dt / Self.sprintFieldOfViewDuration
+            if sprintFovFactor < targetFovFactor {
+                sprintFovFactor = min(targetFovFactor, sprintFovFactor + delta)
+            } else if sprintFovFactor > targetFovFactor {
+                sprintFovFactor = max(targetFovFactor, sprintFovFactor - delta)
+            }
+        }
+        let easedFov = sprintFovFactor * sprintFovFactor * (3.0 - 2.0 * sprintFovFactor)
+        let fieldOfView = Self.baseFieldOfView + Self.sprintFieldOfViewBoost * easedFov
 
         let fwdX = -sin(yaw)
         let fwdZ = -cos(yaw)
@@ -693,37 +1044,97 @@ final class WalkSimulation: @unchecked Sendable {
         var dirX = fwdX * forwardInput + rightX * rightInput
         var dirZ = fwdZ * forwardInput + rightZ * rightInput
         let dirLen = hypot(dirX, dirZ)
-        if dirLen > 1e-6 {
+        if dirLen > 1e-6 && dt > 0 {
             dirX /= dirLen
             dirZ /= dirLen
-            let speed = isRunning ? (walkSpeed * Self.runMultiplier) : walkSpeed
+            let baseSpeed = isFlying ? flySpeed : walkSpeed
+            let speed = isSprinting ? (baseSpeed * walkSprintMultiplier) : baseSpeed
             let totalDx = dirX * speed * dt
             let totalDz = dirZ * speed * dt
             let moveDist = hypot(totalDx, totalDz)
-            let steps = max(1, Int(ceil(moveDist / (Self.playerRadius * 0.5))))
+            let steps = max(1, Int(ceil(moveDist / 4.0)))
             let stepDx = totalDx / Double(steps)
             let stepDz = totalDz / Double(steps)
+            let startX = pos.x
+            let startZ = pos.z
 
             for _ in 0..<steps {
                 pos.x += stepDx
                 pos.z += stepDz
                 resolveHorizontalCollisions()
             }
+
+            let netMove = hypot(pos.x - startX, pos.z - startZ)
+            if moveDist > 1e-3 && netMove < min(0.005, moveDist * 0.05) {
+                pos.x = startX
+                pos.z = startZ
+            }
         }
 
-        let floorY = world.floorElevation(atX: pos.x, z: pos.z, feetY: pos.y)
-        if pressedKeys.contains(WalkKeyCode.jump) && isGrounded {
-            verticalVelocity = Self.jumpVelocity
-            isGrounded = false
-        }
-        verticalVelocity -= Self.gravity * dt
-        pos.y += verticalVelocity * dt
-        if pos.y <= floorY {
-            pos.y = floorY
-            verticalVelocity = 0
-            isGrounded = true
-        } else if pos.y > floorY + 0.5 {
-            isGrounded = false
+        let prevHeadY = pos.y + Self.playerHeight
+        let ceilingY = world.ceilingElevation(
+            atX: pos.x,
+            z: pos.z,
+            prevHeadY: prevHeadY,
+            radius: Self.playerRadius
+        )
+        let floorY = world.floorElevation(
+            atX: pos.x,
+            z: pos.z,
+            feetY: pos.y,
+            stepHeight: stepHeight,
+            ceilingLimitY: ceilingY,
+            playerHeight: Self.playerHeight,
+            radius: Self.playerRadius
+        )
+
+        if isFlying {
+            let flyUp = pressedKeys.contains(WalkKeyCode.jump)
+            let flyDown = isControlHeld
+            let flyDir = (flyUp ? 1.0 : 0.0) - (flyDown ? 1.0 : 0.0)
+            verticalVelocity = flyDir * flySpeed * Self.flyVerticalMultiplier
+            pos.y += verticalVelocity * dt
+
+            if pos.y + Self.playerHeight > ceilingY {
+                pos.y = max(floorY, ceilingY - Self.playerHeight)
+                verticalVelocity = 0
+            }
+
+            if pos.y <= floorY {
+                pos.y = floorY
+                verticalVelocity = 0
+                if flyDir < 0 {
+                    isFlying = false
+                    isGrounded = true
+                    lastGroundedY = pos.y
+                }
+            } else {
+                isGrounded = false
+            }
+        } else {
+            if dt > 0 && pressedKeys.contains(WalkKeyCode.jump) && isGrounded {
+                verticalVelocity = sqrt(2.0 * Self.gravity * jumpHeight)
+                isGrounded = false
+                lastGroundedY = pos.y
+            }
+            verticalVelocity -= Self.gravity * dt
+            pos.y += verticalVelocity * dt
+
+            if pos.y + Self.playerHeight > ceilingY {
+                pos.y = max(floorY, ceilingY - Self.playerHeight)
+                if verticalVelocity > 0 {
+                    verticalVelocity = 0
+                }
+            }
+
+            if pos.y <= floorY {
+                pos.y = floorY
+                verticalVelocity = 0
+                isGrounded = true
+                lastGroundedY = pos.y
+            } else if pos.y > floorY + 0.5 {
+                isGrounded = false
+            }
         }
 
         let eye = Vec3(x: pos.x, y: pos.y + Self.eyeHeight, z: pos.z)
@@ -735,29 +1146,67 @@ final class WalkSimulation: @unchecked Sendable {
             eyePosition: eye,
             yaw: yaw,
             pitch: pitch,
-            forward: forward
+            forward: forward,
+            fieldOfView: fieldOfView,
+            isFlying: isFlying,
+            isSprinting: isSprinting
         )
     }
 
     private func resolveHorizontalCollisions() {
         let r = Self.playerRadius
         let rSq = r * r
-        let bodyLow = pos.y + 10.0
-        let bodyHigh = pos.y + 170.0
+        let feetY = pos.y
+        let headY = pos.y + Self.playerHeight
+        let maxStepY = feetY + stepHeight
+        let ceilingAtPos = world.ceilingElevation(
+            atX: pos.x,
+            z: pos.z,
+            prevHeadY: headY,
+            radius: r
+        )
 
-        for _ in 0..<3 {
+        for _ in 0..<10 {
+            let beforeX = pos.x
+            let beforeZ = pos.z
+
             for poly in wallPolygons {
-                guard poly.maxY > bodyLow && poly.minY < bodyHigh else { continue }
+                guard poly.minY < headY else { continue }
+                if isFlying {
+                    guard poly.maxY > feetY else { continue }
+                } else {
+                    guard poly.maxY > feetY || (!isGrounded && lastGroundedY < poly.maxY) else { continue }
+                }
                 guard pos.x >= poly.minX - r && pos.x <= poly.maxX + r
                     && pos.z >= poly.minZ - r && pos.z <= poly.maxZ + r else { continue }
                 pushOutOfPolygon(poly.points, radius: r, radiusSq: rSq)
             }
 
-            for box in world.furnitureColliders {
-                guard box.maxY > bodyLow && box.minY < bodyHigh else { continue }
+            for door in world.doorColliders where !openDoorIds.contains(door.pieceId) {
+                let box = door.box
+                guard box.minY < headY else { continue }
+                if isFlying {
+                    guard box.maxY > feetY else { continue }
+                } else {
+                    guard box.maxY > feetY || (!isGrounded && lastGroundedY < box.maxY) else { continue }
+                }
                 guard pos.x >= box.minX - r && pos.x <= box.maxX + r
                     && pos.z >= box.minZ - r && pos.z <= box.maxZ + r else { continue }
                 pushOutOfOBB(box, radius: r, radiusSq: rSq)
+            }
+
+            for box in world.furnitureColliders {
+                guard box.minY < headY else { continue }
+                let blocksByHeight = box.maxY > maxStepY
+                let blocksByHeadroom = box.maxY > feetY && (box.maxY + Self.playerHeight > ceilingAtPos + 1e-3)
+                guard blocksByHeight || blocksByHeadroom else { continue }
+                guard pos.x >= box.minX - r && pos.x <= box.maxX + r
+                    && pos.z >= box.minZ - r && pos.z <= box.maxZ + r else { continue }
+                pushOutOfOBB(box, radius: r, radiusSq: rSq)
+            }
+
+            if abs(pos.x - beforeX) < 1e-5 && abs(pos.z - beforeZ) < 1e-5 {
+                break
             }
         }
     }
@@ -838,23 +1287,35 @@ final class WalkSimulation: @unchecked Sendable {
                 pos.x += nx * (dist + radius)
                 pos.z += nz * (dist + radius)
             } else {
-                let ex = bestEdge.1.x - bestEdge.0.x
-                let ey = bestEdge.1.y - bestEdge.0.y
-                let eLen = hypot(ex, ey)
-                if eLen > 1e-6 {
-                    let n1 = PlanPoint(x: -ey / eLen, y: ex / eLen)
-                    let probe = PlanPoint(x: pos.x + n1.x * 0.5, y: pos.z + n1.y * 0.5)
-                    let sign = Polygon2D.contains(points, probe) ? -1.0 : 1.0
-                    pos.x += n1.x * sign * radius
-                    pos.z += n1.y * sign * radius
-                }
+                pushAlongEdgeNormal(bestEdge.0, bestEdge.1, points: points, radius: radius)
             }
-        } else if bestDistSq < radiusSq && bestDistSq > 1e-9 {
-            let dist = sqrt(bestDistSq)
-            let push = (radius - dist) / dist
-            pos.x += (pos.x - closest.x) * push
-            pos.z += (pos.z - closest.y) * push
+        } else if bestDistSq < radiusSq {
+            if bestDistSq > 1e-9 {
+                let dist = sqrt(bestDistSq)
+                let push = (radius - dist) / dist
+                pos.x += (pos.x - closest.x) * push
+                pos.z += (pos.z - closest.y) * push
+            } else {
+                pushAlongEdgeNormal(bestEdge.0, bestEdge.1, points: points, radius: radius)
+            }
         }
+    }
+
+    private func pushAlongEdgeNormal(
+        _ a: PlanPoint,
+        _ b: PlanPoint,
+        points: [PlanPoint],
+        radius: Double
+    ) {
+        let ex = b.x - a.x
+        let ey = b.y - a.y
+        let eLen = hypot(ex, ey)
+        guard eLen > 1e-6 else { return }
+        let n1 = PlanPoint(x: -ey / eLen, y: ex / eLen)
+        let probe = PlanPoint(x: pos.x + n1.x * 0.5, y: pos.z + n1.y * 0.5)
+        let sign = Polygon2D.contains(points, probe) ? -1.0 : 1.0
+        pos.x += n1.x * sign * radius
+        pos.z += n1.y * sign * radius
     }
 }
 #endif
