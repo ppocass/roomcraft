@@ -15,6 +15,7 @@ struct PlanInteractionCallbacks {
     var onMouseDragged: (CGPoint, Bool, Bool, Bool) -> Void
     var onMouseUp: (CGPoint) -> Void
     var onMouseMoved: (CGPoint, Bool) -> Void
+    var onMouseExited: () -> Void
     var onFlagsChanged: (Bool, Bool, Bool) -> Void
     var onMoveByStep: (Double, Double) -> Bool
     var onEscape: () -> Void
@@ -25,6 +26,11 @@ struct PlanInteractionCallbacks {
     var onPaste: () -> Bool
     var onDelete: () -> Bool
     var onDuplicate: () -> Bool
+    var onGroup: () -> Bool
+    var onUngroup: () -> Bool
+    var onZoomIn: () -> Void
+    var onZoomOut: () -> Void
+    var onZoomToFit: () -> Void
     var onSelectAll: () -> Void
     var canCopy: () -> Bool
     var canPaste: () -> Bool
@@ -156,18 +162,29 @@ final class PlanInteractionNSView: NSView, NSMenuItemValidation, NSUserInterface
 
     override func scrollWheel(with event: NSEvent) {
         let loc = convert(event.locationInWindow, from: nil)
+        let cmd = event.modifierFlags.contains(.command)
+        let sens = max(0.1, AppPreferences.shared.zoomSensitivity)
+
         if event.hasPreciseScrollingDeltas {
-            callbacks?.onPan(CGSize(width: event.scrollingDeltaX, height: event.scrollingDeltaY))
+            let shouldZoom = (AppPreferences.shared.trackpadTwoFinger2D == "zoom") != cmd
+            if shouldZoom {
+                let rawDelta = abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX)
+                    ? event.scrollingDeltaY
+                    : event.scrollingDeltaX
+                let factor = min(2.0, max(0.5, exp(rawDelta * 0.01 * sens)))
+                callbacks?.onZoom(factor, loc)
+            } else {
+                callbacks?.onPan(CGSize(width: event.scrollingDeltaX, height: event.scrollingDeltaY))
+            }
             return
         }
 
-        let cmd = event.modifierFlags.contains(.command)
         let shouldZoom = AppPreferences.shared.mouseWheelZooms ? !cmd : cmd
         if shouldZoom {
             let rawDelta = abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX)
                 ? event.scrollingDeltaY
                 : event.scrollingDeltaX
-            let factor = exp(rawDelta * 0.08)
+            let factor = exp(rawDelta * 0.08 * sens)
             callbacks?.onZoom(factor, loc)
         } else {
             var dx = event.scrollingDeltaX * 8.0
@@ -182,7 +199,8 @@ final class PlanInteractionNSView: NSView, NSMenuItemValidation, NSUserInterface
 
     override func magnify(with event: NSEvent) {
         let loc = convert(event.locationInWindow, from: nil)
-        let factor = max(0.1, 1.0 + event.magnification)
+        let sens = max(0.1, AppPreferences.shared.zoomSensitivity)
+        let factor = max(0.1, 1.0 + event.magnification * sens)
         callbacks?.onZoom(factor, loc)
     }
 
@@ -222,8 +240,17 @@ final class PlanInteractionNSView: NSView, NSMenuItemValidation, NSUserInterface
         applyCursor(at: loc)
     }
 
+    override func mouseExited(with event: NSEvent) {
+        callbacks?.onMouseExited()
+        super.mouseExited(with: event)
+    }
+
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        if event.modifierFlags.contains(.control) && !isSpaceHeld {
+            super.mouseDown(with: event)
+            return
+        }
         let loc = convert(event.locationInWindow, from: nil)
         if isSpaceHeld || callbacks?.isHandMode == true {
             isPanDragging = true
@@ -234,6 +261,7 @@ final class PlanInteractionNSView: NSView, NSMenuItemValidation, NSUserInterface
         let shift = event.modifierFlags.contains(.shift)
         let cmd = event.modifierFlags.contains(.command)
         callbacks?.onMouseDown(loc, event.clickCount, shift, cmd)
+        applyCursor(at: loc)
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -308,8 +336,29 @@ final class PlanInteractionNSView: NSView, NSMenuItemValidation, NSUserInterface
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if !(window?.firstResponder is NSText) {
             let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
-            if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "d" {
-                if callbacks?.onDuplicate() == true {
+            let ch = event.charactersIgnoringModifiers?.lowercased()
+            let chars = event.characters?.lowercased()
+
+            if mods == .command, ch == "d" {
+                if callbacks?.onDuplicate() == true { return true }
+            }
+            if mods == .command, ch == "g" {
+                if callbacks?.onGroup() == true { return true }
+            }
+            if mods == [.command, .shift], ch == "g" {
+                if callbacks?.onUngroup() == true { return true }
+            }
+            if mods.contains(.command), !mods.contains(.control), !mods.contains(.option) {
+                if ch == "+" || ch == "=" || chars == "+" || event.keyCode == 69 {
+                    callbacks?.onZoomIn()
+                    return true
+                }
+                if ch == "-" || chars == "-" || event.keyCode == 78 {
+                    callbacks?.onZoomOut()
+                    return true
+                }
+                if ch == "0" || chars == "0" || event.keyCode == 29 || event.keyCode == 82 {
+                    callbacks?.onZoomToFit()
                     return true
                 }
             }
@@ -318,6 +367,10 @@ final class PlanInteractionNSView: NSView, NSMenuItemValidation, NSUserInterface
     }
 
     override func keyDown(with event: NSEvent) {
+        if window?.firstResponder is NSText {
+            super.keyDown(with: event)
+            return
+        }
         let mods = event.modifierFlags.intersection([.command, .control, .option])
 
         if mods.isEmpty {
@@ -351,6 +404,7 @@ final class PlanInteractionNSView: NSView, NSMenuItemValidation, NSUserInterface
                 if !event.modifierFlags.contains(.shift),
                    let ch = event.charactersIgnoringModifiers?.lowercased() {
                     switch ch {
+                    case "v": callbacks?.onSetToolMode(.select); return
                     case "h": callbacks?.onSetToolMode(.hand); return
                     case "w": callbacks?.onSetToolMode(.wall); return
                     case "r": callbacks?.onSetToolMode(.room); return

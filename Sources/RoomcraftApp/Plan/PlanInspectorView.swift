@@ -31,6 +31,9 @@ struct PlanInspectorView: View {
             if let piece = store.snapshot.pieces.first(where: { $0.id == id }) {
                 PieceInspectorSection(store: store, piece: piece)
                     .id(piece.id)
+            } else if let groupEl = store.document.home.element(id: id), groupEl.name == "furnitureGroup" {
+                GroupInspectorSection(store: store, groupId: id, groupEl: groupEl)
+                    .id(id)
             } else if let wall = store.snapshot.walls.first(where: { $0.id == id }) {
                 WallInspectorSection(store: store, wall: wall, defaultWallHeight: store.snapshot.wallHeight)
                     .id(wall.id)
@@ -196,6 +199,170 @@ private struct PieceInspectorSection: View {
         depthText = PlanFormatters.numberField(piece.depth)
         heightText = PlanFormatters.numberField(piece.height)
         elevationText = PlanFormatters.numberField(piece.elevation)
+    }
+}
+
+private struct GroupInspectorSection: View {
+    @ObservedObject var store: HomeStore
+    let groupId: String
+    let groupEl: XElement
+
+    @State private var nameText = ""
+    @State private var xText = ""
+    @State private var yText = ""
+    @State private var angleText = ""
+    @State private var widthText = ""
+    @State private var depthText = ""
+    @State private var heightText = ""
+    @State private var elevationText = ""
+
+    private var groupX: Double { sh3dParseNumber(groupEl.attribute("x")) ?? 0 }
+    private var groupY: Double { sh3dParseNumber(groupEl.attribute("y")) ?? 0 }
+    private var groupAngle: Double { sh3dParseNumber(groupEl.attribute("angle")) ?? 0 }
+    private var groupWidth: Double { sh3dParseNumber(groupEl.attribute("width")) ?? 10 }
+    private var groupDepth: Double { sh3dParseNumber(groupEl.attribute("depth")) ?? 10 }
+    private var groupHeight: Double { sh3dParseNumber(groupEl.attribute("height")) ?? 10 }
+    private var groupElevation: Double { sh3dParseNumber(groupEl.attribute("elevation")) ?? 0 }
+    private var groupName: String { groupEl.attribute("name") ?? "" }
+
+    private var groupLabel: String {
+        let trimmed = groupName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "groupe" : trimmed
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Groupe").font(.headline)
+
+            InspectorTextFieldRow(label: "Nom", text: $nameText) {
+                let trimmed = nameText.trimmingCharacters(in: .whitespacesAndNewlines)
+                let nextName: String? = trimmed.isEmpty ? nil : trimmed
+                store.apply("Renommer \(groupLabel)") { doc in
+                    try doc.updateElement(id: groupId) { el in
+                        el.setAttribute("name", nextName)
+                    }
+                }
+            }
+
+            Divider()
+
+            InspectorTextFieldRow(label: "X (cm)", text: $xText) {
+                guard let val = PlanFormatters.parseNumber(xText) else {
+                    xText = PlanFormatters.numberField(groupX)
+                    return
+                }
+                let y = groupY
+                store.apply("Déplacer \(groupLabel)") { doc in
+                    try doc.movePiece(id: groupId, x: val, y: y)
+                }
+            }
+
+            InspectorTextFieldRow(label: "Y (cm)", text: $yText) {
+                guard let val = PlanFormatters.parseNumber(yText) else {
+                    yText = PlanFormatters.numberField(groupY)
+                    return
+                }
+                let x = groupX
+                store.apply("Déplacer \(groupLabel)") { doc in
+                    try doc.movePiece(id: groupId, x: x, y: val)
+                }
+            }
+
+            InspectorTextFieldRow(label: "Angle (°)", text: $angleText) {
+                guard let deg = PlanFormatters.parseNumber(angleText) else {
+                    angleText = PlanFormatters.numberField(groupAngle * 180.0 / .pi)
+                    return
+                }
+                let x = groupX
+                let y = groupY
+                let rad = deg * .pi / 180.0
+                store.apply("Pivoter \(groupLabel)") { doc in
+                    try doc.movePiece(id: groupId, x: x, y: y, angle: rad)
+                }
+            }
+
+            Divider()
+
+            InspectorTextFieldRow(label: "Largeur (cm)", text: $widthText) {
+                guard let val = PlanFormatters.parseNumber(widthText), val > 0 else {
+                    widthText = PlanFormatters.numberField(groupWidth)
+                    return
+                }
+                let d = groupDepth
+                let h = groupHeight
+                store.apply("Redimensionner \(groupLabel)") { doc in
+                    try doc.resizePiece(id: groupId, width: val, depth: d, height: h)
+                }
+            }
+
+            InspectorTextFieldRow(label: "Profondeur (cm)", text: $depthText) {
+                guard let val = PlanFormatters.parseNumber(depthText), val > 0 else {
+                    depthText = PlanFormatters.numberField(groupDepth)
+                    return
+                }
+                let w = groupWidth
+                let h = groupHeight
+                store.apply("Redimensionner \(groupLabel)") { doc in
+                    try doc.resizePiece(id: groupId, width: w, depth: val, height: h)
+                }
+            }
+
+            InspectorTextFieldRow(label: "Hauteur (cm)", text: $heightText) {
+                guard let val = PlanFormatters.parseNumber(heightText), val > 0 else {
+                    heightText = PlanFormatters.numberField(groupHeight)
+                    return
+                }
+                let w = groupWidth
+                let d = groupDepth
+                store.apply("Redimensionner \(groupLabel)") { doc in
+                    try doc.resizePiece(id: groupId, width: w, depth: d, height: val)
+                }
+            }
+
+            InspectorTextFieldRow(label: "Élévation (cm)", text: $elevationText) {
+                guard let val = PlanFormatters.parseNumber(elevationText) else {
+                    elevationText = PlanFormatters.numberField(groupElevation)
+                    return
+                }
+                store.apply("Modifier élévation \(groupLabel)") { doc in
+                    try doc.setPieceElevation(id: groupId, elevation: val)
+                }
+            }
+
+            Divider()
+
+            Button("Dissocier") {
+                Task {
+                    do {
+                        let childIdsBox = PlanResultBox<[String]>([])
+                        let changed = try await store.session.apply("Dissocier") { doc in
+                            let childIds = try doc.ungroupPieces(groupId)
+                            childIdsBox.set(childIds)
+                        }
+                        if changed {
+                            await store.refresh()
+                            store.selection = Set(childIdsBox.get())
+                        }
+                    } catch {
+                        store.lastError = "Dissocier : \(error)"
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .onAppear(perform: syncFields)
+        .onChange(of: groupEl) { _, _ in syncFields() }
+    }
+
+    private func syncFields() {
+        nameText = groupName
+        xText = PlanFormatters.numberField(groupX)
+        yText = PlanFormatters.numberField(groupY)
+        angleText = PlanFormatters.numberField(groupAngle * 180.0 / .pi)
+        widthText = PlanFormatters.numberField(groupWidth)
+        depthText = PlanFormatters.numberField(groupDepth)
+        heightText = PlanFormatters.numberField(groupHeight)
+        elevationText = PlanFormatters.numberField(groupElevation)
     }
 }
 

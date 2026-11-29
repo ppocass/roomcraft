@@ -26,7 +26,7 @@ enum PlanToolMode: String, CaseIterable, Identifiable, Sendable {
 
     var shortcutHint: String {
         switch self {
-        case .select: return "Échap"
+        case .select: return "V ou Échap"
         case .hand: return "H"
         case .wall: return "W"
         case .room: return "R"
@@ -34,6 +34,26 @@ enum PlanToolMode: String, CaseIterable, Identifiable, Sendable {
         case .text: return "T"
         }
     }
+}
+
+struct PlanGroup: Equatable, Sendable {
+    var id: String
+    var name: String?
+    var level: String?
+    var x: Double
+    var y: Double
+    var angle: Double
+    var width: Double
+    var depth: Double
+    var height: Double
+    var elevation: Double
+    var directChildIds: [String]
+    var leafPieceIds: [String]
+}
+
+struct PlanSegmentOverride: Equatable, Sendable {
+    var start: PlanPoint
+    var end: PlanPoint
 }
 
 struct PieceOverride: Equatable, Sendable {
@@ -55,8 +75,30 @@ struct PieceOverride: Equatable, Sendable {
         self.elevation = piece.elevation
     }
 
+    init(from group: PlanGroup) {
+        self.x = group.x
+        self.y = group.y
+        self.angle = group.angle
+        self.width = group.width
+        self.depth = group.depth
+        self.height = group.height
+        self.elevation = group.elevation
+    }
+
     func applied(to piece: HomePiece) -> HomePiece {
         var copy = piece
+        copy.x = x
+        copy.y = y
+        copy.angle = angle
+        copy.width = width
+        copy.depth = depth
+        copy.height = height
+        copy.elevation = elevation
+        return copy
+    }
+
+    func applied(to group: PlanGroup) -> PlanGroup {
+        var copy = group
         copy.x = x
         copy.y = y
         copy.angle = angle
@@ -105,6 +147,7 @@ struct PlanOverlayPreview: Equatable, Sendable {
     var snapGuides: [SnapGuide] = []
     var valueBubble: PlanValueBubble?
     var ghostPieces: [HomePiece] = []
+    var marqueeRect: CGRect?
 
     enum DimensionPreviewStage: Equatable, Sendable {
         case idle
@@ -115,6 +158,7 @@ struct PlanOverlayPreview: Equatable, Sendable {
 
 enum PlanEditableElement: Identifiable, Equatable {
     case piece(HomePiece)
+    case group(PlanGroup)
     case wall(HomeWall)
     case room(HomeRoom)
     case label(HomeLabel)
@@ -122,6 +166,7 @@ enum PlanEditableElement: Identifiable, Equatable {
     var id: String {
         switch self {
         case .piece(let p): return "piece:\(p.id)"
+        case .group(let g): return "group:\(g.id)"
         case .wall(let w): return "wall:\(w.id)"
         case .room(let r): return "room:\(r.id)"
         case .label(let l): return "label:\(l.id)"

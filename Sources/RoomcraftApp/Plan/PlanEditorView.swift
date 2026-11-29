@@ -72,12 +72,14 @@ private final class PlanViewState: ObservableObject {
         walls: [],
         wallOutlines: [:],
         pieces: [],
+        groups: [],
+        topLevelGroupIds: [],
         labels: [],
         dimensionLines: []
     )
 
-    func rebuildScene(from snapshot: HomeSnapshot) {
-        scene = LevelSceneData.build(from: snapshot, selectedLevelId: selectedLevelId)
+    func rebuildScene(from snapshot: HomeSnapshot, homeXML: XDocument) {
+        scene = LevelSceneData.build(from: snapshot, homeXML: homeXML, selectedLevelId: selectedLevelId)
         if selectedLevelId != scene.selectedLevelId {
             selectedLevelId = scene.selectedLevelId
         }
@@ -115,6 +117,8 @@ struct PlanEditorView: View {
     @StateObject private var dragController = PlanDragController()
     @StateObject private var drawingController = PlanDrawingController()
     @State private var isInspectorVisible = true
+    @State private var autoScrollTask: Task<Void, Never>?
+    @State private var appActivationTick = 0
 
     private var combinedOverlayPreview: PlanOverlayPreview {
         var preview = drawingController.overlayPreview(wallThickness: prefs.newWallThickness)
@@ -127,6 +131,7 @@ struct PlanEditorView: View {
         if let bubble = dragController.valueBubble {
             preview.valueBubble = bubble
         }
+        preview.marqueeRect = dragController.marqueeWorldRect
         return preview
     }
 
@@ -146,7 +151,7 @@ struct PlanEditorView: View {
                         get: { viewState.selectedLevelId ?? "" },
                         set: { next in
                             viewState.selectedLevelId = next.isEmpty ? nil : next
-                            viewState.rebuildScene(from: store.snapshot)
+                            viewState.rebuildScene(from: store.snapshot, homeXML: store.document.home)
                             drawingController.resetAll()
                         }
                     )) {
@@ -156,37 +161,42 @@ struct PlanEditorView: View {
                         }
                     }
                     .pickerStyle(.menu)
+                    .help("Choisir le niveau actif")
                 }
             }
 
             ToolbarItemGroup(placement: .principal) {
-                Picker("Outil", selection: Binding(
-                    get: { viewState.toolMode },
-                    set: { setToolMode($0) }
-                )) {
+                ControlGroup {
                     ForEach(PlanToolMode.allCases) { mode in
-                        Text(mode.title)
-                            .tag(mode)
-                            .help("\(mode.title) (\(mode.shortcutHint))")
+                        Toggle(mode.title, isOn: Binding(
+                            get: { viewState.toolMode == mode },
+                            set: { isOn in
+                                if isOn || viewState.toolMode == mode {
+                                    setToolMode(mode)
+                                }
+                            }
+                        ))
+                        .toggleStyle(.button)
+                        .help("\(mode.title) (\(mode.shortcutHint))")
                     }
                 }
-                .pickerStyle(.segmented)
 
                 Divider()
 
                 Button("-") {
                     zoomFromCenter(by: 1.0 / 1.25)
                 }
-                .help("Zoom arrière")
+                .help("Zoom arrière (Cmd -)")
 
                 Button("+") {
                     zoomFromCenter(by: 1.25)
                 }
-                .help("Zoom avant")
+                .help("Zoom avant (Cmd +)")
 
                 Button("Ajuster") {
                     viewState.fitToPlan(size: viewState.canvasSize)
                 }
+                .help("Ajuster la vue (Cmd 0)")
             }
 
             ToolbarItemGroup(placement: .primaryAction) {
@@ -196,6 +206,7 @@ struct PlanEditorView: View {
                         value: WindowTarget(storeId: store.id)
                     )
                 }
+                .help("Ouvrir la vue 3D (Cmd 2)")
 
                 Button("Promenade") {
                     openWindow(
@@ -203,6 +214,7 @@ struct PlanEditorView: View {
                         value: WindowTarget(storeId: store.id)
                     )
                 }
+                .help("Ouvrir la promenade (Cmd 3)")
 
                 Button("Nouveau meuble") {
                     openWindow(
@@ -210,6 +222,7 @@ struct PlanEditorView: View {
                         value: WindowTarget(storeId: store.id)
                     )
                 }
+                .help("Ouvrir l'éditeur de meuble (Cmd 4)")
 
                 Button {
                     isInspectorVisible.toggle()
@@ -219,22 +232,33 @@ struct PlanEditorView: View {
                 .help("Afficher ou masquer l'inspecteur")
             }
         }
+        .focusedSceneValue(\.planActions, currentPlanActions)
         .onAppear {
-            viewState.rebuildScene(from: store.snapshot)
+            viewState.rebuildScene(from: store.snapshot, homeXML: store.document.home)
             if viewState.canvasSize.width > 10, viewState.canvasSize.height > 10, !viewState.hasFittedInitially {
                 viewState.fitToPlan(size: viewState.canvasSize, markUserAdjusted: false)
             }
             registerSnapshotProvider()
         }
+        .onDisappear {
+            autoScrollTask?.cancel()
+            autoScrollTask = nil
+        }
         .onChange(of: store.revision) { _, newRevision in
-            dragController.handleRevisionChange(newRevision)
-            viewState.rebuildScene(from: store.snapshot)
+            dragController.handleRevisionChange(newRevision, store: store)
+            viewState.rebuildScene(from: store.snapshot, homeXML: store.document.home)
             if viewState.canvasSize.width > 10, viewState.canvasSize.height > 10, !viewState.hasFittedInitially {
                 viewState.fitToPlan(size: viewState.canvasSize, markUserAdjusted: false)
             }
         }
         .onChange(of: store.lastError) { _, _ in
             dragController.clearPendingOverridesOnError()
+        }
+        .onChange(of: dragController.needsAutoScrollTimer) { _, needed in
+            updateAutoScrollLoop(active: needed)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            appActivationTick &+= 1
         }
         .sheet(item: $viewState.editingElement) { element in
             PlanEditElementSheet(element: element, store: store) {
@@ -267,12 +291,15 @@ struct PlanEditorView: View {
                     scene: viewState.scene,
                     viewport: viewState.viewport,
                     selection: store.selection,
+                    hoveredElementId: dragController.hoveredElementId,
                     toolMode: viewState.toolMode,
                     showGrid: prefs.showGrid,
                     lengthUnit: prefs.unit,
                     pieceOverrides: dragController.activePieceOverrides,
                     wallOverrides: dragController.activeWallOverrides,
                     roomOverrides: dragController.activeRoomOverrides,
+                    labelOverrides: dragController.activeLabelOverrides,
+                    dimensionOverrides: dragController.activeDimensionOverrides,
                     dynamicDistances: dragController.dynamicDistances,
                     overlayPreview: combinedOverlayPreview
                 )
@@ -377,6 +404,7 @@ struct PlanEditorView: View {
                         screenPoint: point,
                         clickCount: clickCount,
                         shiftPressed: shift,
+                        commandPressed: cmd,
                         viewport: viewState.viewport,
                         scene: viewState.scene,
                         store: store
@@ -406,7 +434,8 @@ struct PlanEditorView: View {
                         optionPressed: option,
                         commandPressed: cmd,
                         viewport: viewState.viewport,
-                        scene: viewState.scene
+                        scene: viewState.scene,
+                        store: store
                     )
                 }
             },
@@ -416,6 +445,16 @@ struct PlanEditorView: View {
                 }
             },
             onMouseMoved: { point, cmd in
+                if viewState.toolMode == .select {
+                    dragController.updateHover(
+                        screenPoint: point,
+                        viewport: viewState.viewport,
+                        scene: viewState.scene,
+                        selection: store.selection
+                    )
+                } else {
+                    dragController.clearHover()
+                }
                 drawingController.handleMouseMoved(
                     screenPoint: point,
                     commandPressed: cmd,
@@ -424,6 +463,9 @@ struct PlanEditorView: View {
                     scene: viewState.scene
                 )
             },
+            onMouseExited: {
+                dragController.clearHover()
+            },
             onFlagsChanged: { shift, option, cmd in
                 if viewState.toolMode == .select {
                     dragController.handleModifierFlagsChanged(
@@ -431,7 +473,8 @@ struct PlanEditorView: View {
                         optionPressed: option,
                         commandPressed: cmd,
                         viewport: viewState.viewport,
-                        scene: viewState.scene
+                        scene: viewState.scene,
+                        store: store
                     )
                 }
             },
@@ -441,11 +484,17 @@ struct PlanEditorView: View {
             onEscape: {
                 if dragController.isInteractionInProgress {
                     dragController.cancelActiveGesture()
+                    return
                 }
                 if drawingController.hasActiveTrace {
                     drawingController.handleEscape(scene: viewState.scene, store: store)
+                    return
                 }
-                viewState.toolMode = .select
+                if viewState.toolMode != .select {
+                    viewState.toolMode = .select
+                    return
+                }
+                store.selection = []
             },
             onEnterKey: {
                 if viewState.toolMode == .wall, !drawingController.wallChainPoints.isEmpty {
@@ -480,6 +529,29 @@ struct PlanEditorView: View {
                 dragController.duplicateSelection(store: store)
                 return true
             },
+            onGroup: {
+                guard dragController.canGroupSelection(selection: store.selection, scene: viewState.scene) else {
+                    return false
+                }
+                dragController.groupSelection(scene: viewState.scene, store: store)
+                return true
+            },
+            onUngroup: {
+                guard dragController.canUngroupSelection(selection: store.selection, scene: viewState.scene) else {
+                    return false
+                }
+                dragController.ungroupSelection(scene: viewState.scene, store: store)
+                return true
+            },
+            onZoomIn: {
+                zoomFromCenter(by: 1.25)
+            },
+            onZoomOut: {
+                zoomFromCenter(by: 1.0 / 1.25)
+            },
+            onZoomToFit: {
+                viewState.fitToPlan(size: viewState.canvasSize)
+            },
             onSelectAll: {
                 dragController.selectAllInCurrentLevel(scene: viewState.scene, store: store)
             },
@@ -498,13 +570,105 @@ struct PlanEditorView: View {
         )
     }
 
+    private var editableRecipePieceId: String? {
+        guard store.selection.count == 1,
+              let pieceId = store.selection.first,
+              viewState.scene.pieces.contains(where: { $0.id == pieceId }),
+              (try? FurnitureBaking.recipe(pieceId: pieceId, in: store.document)) != nil else {
+            return nil
+        }
+        return pieceId
+    }
+
+    private var currentPlanActions: PlanCommandActions {
+        _ = dragController.pasteboardRevision
+        _ = appActivationTick
+        let recipeId = editableRecipePieceId
+        let singleEditable: PlanEditableElement? = store.selection.count == 1
+            ? store.selection.first.flatMap { dragController.editableElement(for: $0, in: viewState.scene) }
+            : nil
+
+        return PlanCommandActions(
+            currentTool: viewState.toolMode.rawValue,
+            setTool: { raw in
+                if let mode = PlanToolMode(rawValue: raw) {
+                    setToolMode(mode)
+                }
+            },
+            selectionCount: store.selection.count,
+            canPaste: dragController.canPasteFromPasteboard(),
+            canGroup: dragController.canGroupSelection(selection: store.selection, scene: viewState.scene),
+            canUngroup: dragController.canUngroupSelection(selection: store.selection, scene: viewState.scene),
+            canEditRecipe: recipeId != nil,
+            cut: { dragController.cutSelection(store: store) },
+            copy: { _ = dragController.copySelection(store: store) },
+            paste: { dragController.pasteFromPasteboard(store: store, scene: viewState.scene) },
+            duplicate: { dragController.duplicateSelection(store: store) },
+            delete: { dragController.deleteSelection(store: store) },
+            selectAll: { dragController.selectAllInCurrentLevel(scene: viewState.scene, store: store) },
+            group: { dragController.groupSelection(scene: viewState.scene, store: store) },
+            ungroup: { dragController.ungroupSelection(scene: viewState.scene, store: store) },
+            rotate90: { _ = dragController.rotateSelection90Degrees(scene: viewState.scene, store: store) },
+            modify: {
+                if let singleEditable {
+                    viewState.editingElement = singleEditable
+                }
+            },
+            editRecipe: {
+                if let recipeId {
+                    openWindow(
+                        id: RoomcraftWindowKind.furniture.rawValue,
+                        value: WindowTarget(storeId: store.id, pieceId: recipeId)
+                    )
+                }
+            },
+            zoomIn: { zoomFromCenter(by: 1.25) },
+            zoomOut: { zoomFromCenter(by: 1.0 / 1.25) },
+            zoomToFit: { viewState.fitToPlan(size: viewState.canvasSize) }
+        )
+    }
+
+    private func updateAutoScrollLoop(active: Bool) {
+        autoScrollTask?.cancel()
+        autoScrollTask = nil
+        guard active else { return }
+        autoScrollTask = Task { @MainActor in
+            while !Task.isCancelled && dragController.needsAutoScrollTimer {
+                let panned = dragController.performAutoScrollStep(
+                    viewport: &viewState.viewport,
+                    canvasSize: viewState.canvasSize,
+                    scene: viewState.scene,
+                    store: store
+                )
+                if panned {
+                    viewState.hasUserAdjustedViewport = true
+                }
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+        }
+    }
+
     private func setToolMode(_ mode: PlanToolMode) {
         guard viewState.toolMode != mode else { return }
         if dragController.isInteractionInProgress {
             dragController.cancelActiveGesture()
         }
+        dragController.clearHover()
         drawingController.resetAll()
         viewState.toolMode = mode
+    }
+
+    private func cursor(for handle: PlanHandleKind) -> NSCursor {
+        switch handle {
+        case .pieceRotate:
+            return .pointingHand
+        case .pieceElevation, .pieceHeight:
+            return .resizeUpDown
+        case .pieceResize:
+            return PlanCursors.diagonalResize
+        case .wallStart, .wallEnd, .roomVertex:
+            return .crosshair
+        }
     }
 
     private func cursorForPoint(_ point: CGPoint, isSpaceHeld: Bool, isDragging: Bool) -> NSCursor {
@@ -519,23 +683,39 @@ struct PlanEditorView: View {
         case .text:
             return .iBeam
         case .select:
+            if dragController.isMarqueeDragging {
+                return .crosshair
+            }
+            if let activeHandle = dragController.armedHandle, isDragging {
+                return cursor(for: activeHandle)
+            }
+            if dragController.isElementDragging && isDragging {
+                return .closedHand
+            }
             if let handle = PlanGeometryMath.hitTestHandle(
                 screenPoint: point,
                 selection: store.selection,
                 scene: viewState.scene,
                 viewport: viewState.viewport,
-                pieceOverrides: dragController.activePieceOverrides
+                pieceOverrides: dragController.activePieceOverrides,
+                wallOverrides: dragController.activeWallOverrides,
+                roomOverrides: dragController.activeRoomOverrides
             ) {
-                switch handle {
-                case .pieceRotate:
-                    return .pointingHand
-                case .pieceElevation, .pieceHeight:
-                    return .resizeUpDown
-                case .pieceResize:
-                    return PlanCursors.diagonalResize
-                case .wallStart, .wallEnd, .roomVertex:
-                    return .crosshair
-                }
+                return cursor(for: handle)
+            }
+            let worldPoint = viewState.viewport.worldPoint(for: point)
+            if PlanGeometryMath.hitTest(
+                worldPoint: worldPoint,
+                scene: viewState.scene,
+                scale: viewState.viewport.scale,
+                pieceOverrides: dragController.activePieceOverrides,
+                wallOverrides: dragController.activeWallOverrides,
+                roomOverrides: dragController.activeRoomOverrides,
+                labelOverrides: dragController.activeLabelOverrides,
+                dimensionOverrides: dragController.activeDimensionOverrides,
+                selectedIds: store.selection
+            ) != nil {
+                return .openHand
             }
             return .arrow
         }
@@ -543,12 +723,19 @@ struct PlanEditorView: View {
 
     private func buildContextMenu(at screenPoint: CGPoint) -> NSMenu? {
         let worldPoint = viewState.viewport.worldPoint(for: screenPoint)
-        if let hitId = PlanGeometryMath.hitTest(
+        let hitId = PlanGeometryMath.hitTest(
             worldPoint: worldPoint,
             scene: viewState.scene,
             scale: viewState.viewport.scale,
-            pieceOverrides: dragController.activePieceOverrides
-        ) {
+            pieceOverrides: dragController.activePieceOverrides,
+            wallOverrides: dragController.activeWallOverrides,
+            roomOverrides: dragController.activeRoomOverrides,
+            labelOverrides: dragController.activeLabelOverrides,
+            dimensionOverrides: dragController.activeDimensionOverrides,
+            selectedIds: store.selection
+        )
+
+        if let hitId {
             if !store.selection.contains(hitId) {
                 store.selection = [hitId]
             }
@@ -557,6 +744,7 @@ struct PlanEditorView: View {
         }
 
         let menu = NSMenu()
+        menu.autoenablesItems = false
 
         func addItem(_ title: String, enabled: Bool = true, action: @escaping @MainActor () -> Void) {
             let box = MenuActionBox(action)
@@ -567,50 +755,101 @@ struct PlanEditorView: View {
             menu.addItem(item)
         }
 
-        let singleEditable: PlanEditableElement? = store.selection.count == 1
-            ? store.selection.first.flatMap { dragController.editableElement(for: $0, in: viewState.scene) }
-            : nil
+        let canPaste = dragController.canPasteFromPasteboard()
 
-        addItem("Modifier...", enabled: singleEditable != nil) {
-            if let singleEditable {
-                viewState.editingElement = singleEditable
+        if hitId != nil {
+            let singleEditable: PlanEditableElement? = store.selection.count == 1
+                ? store.selection.first.flatMap { dragController.editableElement(for: $0, in: viewState.scene) }
+                : nil
+            let hasSelection = !store.selection.isEmpty
+            let canGroup = dragController.canGroupSelection(selection: store.selection, scene: viewState.scene)
+            let canUngroup = dragController.canUngroupSelection(selection: store.selection, scene: viewState.scene)
+            let hasSelectedPieceOrGroup = viewState.scene.pieces.contains { store.selection.contains($0.id) }
+                || viewState.scene.groups.contains { store.selection.contains($0.id) }
+            let recipePieceId = editableRecipePieceId
+
+            addItem("Modifier...", enabled: singleEditable != nil) {
+                if let singleEditable {
+                    viewState.editingElement = singleEditable
+                }
             }
-        }
 
-        addItem("Dupliquer", enabled: !store.selection.isEmpty) {
-            dragController.duplicateSelection(store: store)
-        }
+            menu.addItem(.separator())
 
-        addItem("Supprimer", enabled: !store.selection.isEmpty) {
-            dragController.deleteSelection(store: store)
-        }
+            addItem("Couper", enabled: hasSelection) {
+                dragController.cutSelection(store: store)
+            }
+            addItem("Copier", enabled: hasSelection) {
+                _ = dragController.copySelection(store: store)
+            }
+            addItem("Coller", enabled: canPaste) {
+                dragController.pasteFromPasteboard(store: store, scene: viewState.scene)
+            }
+            addItem("Dupliquer", enabled: hasSelection) {
+                dragController.duplicateSelection(store: store)
+            }
+            addItem("Supprimer", enabled: hasSelection) {
+                dragController.deleteSelection(store: store)
+            }
 
-        menu.addItem(.separator())
+            menu.addItem(.separator())
 
-        addItem("Copier", enabled: !store.selection.isEmpty) {
-            _ = dragController.copySelection(store: store)
-        }
+            addItem("Grouper", enabled: canGroup) {
+                dragController.groupSelection(scene: viewState.scene, store: store)
+            }
+            addItem("Dissocier", enabled: canUngroup) {
+                dragController.ungroupSelection(scene: viewState.scene, store: store)
+            }
 
-        addItem("Coller", enabled: dragController.canPasteFromPasteboard()) {
-            dragController.pasteFromPasteboard(store: store, scene: viewState.scene)
-        }
+            menu.addItem(.separator())
 
-        menu.addItem(.separator())
-
-        let hasSelectedPiece = viewState.scene.pieces.contains { store.selection.contains($0.id) }
-        addItem("Pivoter de 90°", enabled: hasSelectedPiece) {
-            _ = dragController.rotateSelection90Degrees(scene: viewState.scene, store: store)
-        }
-
-        if store.selection.count == 1,
-           let pieceId = store.selection.first,
-           viewState.scene.pieces.contains(where: { $0.id == pieceId }),
-           (try? FurnitureBaking.recipe(pieceId: pieceId, in: store.document)) != nil {
-            addItem("Modifier ce meuble") {
+            addItem("Pivoter de 90°", enabled: hasSelectedPieceOrGroup) {
+                _ = dragController.rotateSelection90Degrees(scene: viewState.scene, store: store)
+            }
+            addItem("Modifier ce meuble", enabled: recipePieceId != nil) {
+                if let recipePieceId {
+                    openWindow(
+                        id: RoomcraftWindowKind.furniture.rawValue,
+                        value: WindowTarget(storeId: store.id, pieceId: recipePieceId)
+                    )
+                }
+            }
+            addItem("Afficher dans la vue 3D", enabled: true) {
                 openWindow(
-                    id: RoomcraftWindowKind.furniture.rawValue,
-                    value: WindowTarget(storeId: store.id, pieceId: pieceId)
+                    id: RoomcraftWindowKind.orbit.rawValue,
+                    value: WindowTarget(storeId: store.id)
                 )
+            }
+        } else {
+            let hasAnyElement = !viewState.scene.walls.isEmpty
+                || !viewState.scene.rooms.isEmpty
+                || !viewState.scene.pieces.isEmpty
+                || !viewState.scene.labels.isEmpty
+                || !viewState.scene.dimensionLines.isEmpty
+
+            addItem("Coller", enabled: canPaste) {
+                dragController.pasteFromPasteboard(store: store, scene: viewState.scene)
+            }
+            addItem("Tout sélectionner", enabled: hasAnyElement) {
+                dragController.selectAllInCurrentLevel(scene: viewState.scene, store: store)
+            }
+            addItem("Ajuster la vue", enabled: true) {
+                viewState.fitToPlan(size: viewState.canvasSize)
+            }
+
+            menu.addItem(.separator())
+
+            addItem("Créer des murs", enabled: true) {
+                setToolMode(.wall)
+            }
+            addItem("Créer des pièces", enabled: true) {
+                setToolMode(.room)
+            }
+            addItem("Créer des cotes", enabled: true) {
+                setToolMode(.dimension)
+            }
+            addItem("Créer des textes", enabled: true) {
+                setToolMode(.text)
             }
         }
 
@@ -630,7 +869,7 @@ struct PlanEditorView: View {
         guard size.width > 10, size.height > 10 else { return }
         viewState.canvasSize = size
         if !viewState.hasBuiltScene {
-            viewState.rebuildScene(from: store.snapshot)
+            viewState.rebuildScene(from: store.snapshot, homeXML: store.document.home)
         }
         if !viewState.hasFittedInitially || !viewState.hasUserAdjustedViewport {
             viewState.fitToPlan(size: size, markUserAdjusted: false)
@@ -650,7 +889,11 @@ struct PlanEditorView: View {
         store.snapshotProviders[.plan] = { [weak store, weak viewState] in
             guard let store else { return nil }
             let currentLevel = viewState?.selectedLevelId
-            let currentScene = LevelSceneData.build(from: store.snapshot, selectedLevelId: currentLevel)
+            let currentScene = LevelSceneData.build(
+                from: store.snapshot,
+                homeXML: store.document.home,
+                selectedLevelId: currentLevel
+            )
 
             let renderSize: CGSize
             if let size = viewState?.canvasSize, size.width > 10, size.height > 10 {
@@ -678,12 +921,15 @@ struct PlanEditorView: View {
                 scene: currentScene,
                 viewport: renderViewport,
                 selection: store.selection,
+                hoveredElementId: nil,
                 toolMode: .select,
                 showGrid: AppPreferences.shared.showGrid,
                 lengthUnit: AppPreferences.shared.unit,
                 pieceOverrides: [:],
                 wallOverrides: [:],
                 roomOverrides: [:],
+                labelOverrides: [:],
+                dimensionOverrides: [:],
                 dynamicDistances: nil,
                 overlayPreview: PlanOverlayPreview()
             )
