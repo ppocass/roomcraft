@@ -97,8 +97,10 @@ public actor HomeSession {
         guard let target else {
             throw HomeSessionError.noSaveURL
         }
-        try document.save(to: target)
+        try document.saveAndRebase(to: target)
+        history.replaceCurrent(DocumentState(doc: document))
         self.url = target
+        notifyObservers()
     }
 
     /// A new stream that yields a value after every change, undo or redo (revision number, starting at 1).

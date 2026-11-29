@@ -42,6 +42,9 @@ final class HomeStore: ObservableObject, Identifiable {
     @Published private(set) var isModified = false
     /// Element ids (Home.xml id attribute) selected in any window.
     @Published var selection: Set<String> = []
+    /// Set by another window (e.g. 3D context menu "Modifier...") to ask the Plan window to open the edit sheet of this
+    /// element id; the Plan window opens it (bringing itself forward) and sets it back to nil.
+    @Published var editRequest: String?
     /// Last error to show to the user (alert), cleared by the UI.
     @Published var lastError: String?
 
@@ -92,6 +95,7 @@ final class HomeStore: ObservableObject, Identifiable {
         url = await session.url
         isModified = doc.isModified
         let live = Set(snapshot.walls.map(\.id) + snapshot.rooms.map(\.id) + snapshot.pieces.map(\.id)
+                       + snapshot.pieces.flatMap(\.groupPath)
                        + snapshot.labels.map(\.id) + snapshot.dimensionLines.map(\.id))
         selection = selection.intersection(live)
         revision += 1

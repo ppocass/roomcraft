@@ -20,9 +20,9 @@ public struct Sh3dDocument: Sendable {
     public var home: XDocument               // edit this
     public var appMeta: Data?                // raw JSON of "app-meta.json" (Roomcraft-only data), nil if absent
 
-    private let initialArchive: Sh3dArchive
-    private let initialHome: XDocument
-    private let initialAppMeta: Data?
+    private var initialArchive: Sh3dArchive
+    private var initialHome: XDocument
+    private var initialAppMeta: Data?
 
     public static let appMetaEntry = "app-meta.json"
 
@@ -85,6 +85,17 @@ public struct Sh3dDocument: Sendable {
 
     public func saveData() throws -> Data {
         try buildArchiveForSave().data()
+    }
+
+    /// Saves like save(to:), then makes what was written the new baseline: `archive` becomes the written archive
+    /// (fresh Home.xml, no stale "Home", rebuilt ContentDigests) and isModified is false until the next change.
+    public mutating func saveAndRebase(to url: URL) throws {
+        let written = try buildArchiveForSave()
+        try written.write(to: url)
+        archive = written
+        initialArchive = written
+        initialHome = home
+        initialAppMeta = appMeta
     }
 
     public func save(to url: URL) throws {
@@ -183,6 +194,11 @@ public struct UndoHistory<State: Equatable & Sendable>: Sendable {
     }
 
     /// Records a new state. Ignored if equal to current. Clears redo. Drops the oldest beyond `limit`.
+    /// Replaces the current state without touching undo/redo (used after a save rebases the document).
+    public mutating func replaceCurrent(_ state: State) {
+        current = state
+    }
+
     public mutating func push(_ state: State, label: String) {
         guard state != current else { return }
         redoStack.removeAll()

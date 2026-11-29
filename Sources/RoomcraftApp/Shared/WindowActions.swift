@@ -13,6 +13,8 @@ struct PlanCommandActions {
     var canGroup: Bool          // >= 2 pieces selected, same level, none inside a group
     var canUngroup: Bool        // exactly one furnitureGroup selected
     var canEditRecipe: Bool     // one piece selected that has a Roomcraft recipe
+    var canModify: Bool = true  // the selection has an edit sheet (piece, wall, room, label, dimension line)
+    var canRotate: Bool = true  // the selection contains pieces that can turn
     var cut: @MainActor () -> Void
     var copy: @MainActor () -> Void
     var paste: @MainActor () -> Void
@@ -44,6 +46,16 @@ struct View3DCommandActions {
     var zoomOut: @MainActor () -> Void
 }
 
+/// Actions of the focused furniture editor window: Cmd-Z / Maj-Cmd-Z go to the editor history.
+struct FurnitureEditorCommandActions {
+    var canUndo: Bool
+    var canRedo: Bool
+    var undo: @MainActor () -> Void
+    var redo: @MainActor () -> Void
+}
+
+struct FurnitureEditorActionsKey: FocusedValueKey { typealias Value = FurnitureEditorCommandActions }
+
 struct PlanActionsKey: FocusedValueKey { typealias Value = PlanCommandActions }
 struct View3DActionsKey: FocusedValueKey { typealias Value = View3DCommandActions }
 
@@ -51,6 +63,10 @@ extension FocusedValues {
     var planActions: PlanCommandActions? {
         get { self[PlanActionsKey.self] }
         set { self[PlanActionsKey.self] = newValue }
+    }
+    var furnitureEditorActions: FurnitureEditorCommandActions? {
+        get { self[FurnitureEditorActionsKey.self] }
+        set { self[FurnitureEditorActionsKey.self] = newValue }
     }
     var view3DActions: View3DCommandActions? {
         get { self[View3DActionsKey.self] }
