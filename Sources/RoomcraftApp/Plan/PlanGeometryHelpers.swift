@@ -144,8 +144,14 @@ struct LevelSceneData: Sendable {
     var walls: [HomeWall]
     var wallOutlines: [String: [PlanPoint]]
     var pieces: [HomePiece]
+    var groups: [PlanGroup]
+    var topLevelGroupIds: Set<String>
     var labels: [HomeLabel]
     var dimensionLines: [HomeDimensionLine]
+
+    func group(id: String) -> PlanGroup? {
+        groups.first { $0.id == id }
+    }
 
     var wallInputs: [WallGeometryInput] {
         walls.map {
@@ -178,7 +184,7 @@ struct LevelSceneData: Sendable {
         return WallGeometry.outlines(inputs)
     }
 
-    static func build(from snapshot: HomeSnapshot, selectedLevelId: String?) -> LevelSceneData {
+    static func build(from snapshot: HomeSnapshot, homeXML: XDocument? = nil, selectedLevelId: String?) -> LevelSceneData {
         let sortedLevels = snapshot.levels.sorted {
             if $0.elevationIndex != $1.elevationIndex {
                 return $0.elevationIndex < $1.elevationIndex
@@ -206,6 +212,20 @@ struct LevelSceneData: Sendable {
         let labels = snapshot.labels.filter { isVisible(level: $0.level) }
         let dimensionLines = snapshot.dimensionLines.filter { isVisible(level: $0.level) }
 
+        var groups: [PlanGroup] = []
+        var topLevelGroupIds = Set<String>()
+        if let homeXML {
+            Self.collectGroups(
+                in: homeXML.root,
+                inheritedLevel: nil,
+                isTopLevel: true,
+                pieces: pieces,
+                isVisible: isVisible,
+                into: &groups,
+                topLevelIds: &topLevelGroupIds
+            )
+        }
+
         let inputs = walls.map {
             WallGeometryInput(
                 id: $0.id,
@@ -226,8 +246,100 @@ struct LevelSceneData: Sendable {
             walls: walls,
             wallOutlines: wallOutlines,
             pieces: pieces,
+            groups: groups,
+            topLevelGroupIds: topLevelGroupIds,
             labels: labels,
             dimensionLines: dimensionLines
+        )
+    }
+
+    private static func collectGroups(
+        in parent: XElement,
+        inheritedLevel: String?,
+        isTopLevel: Bool,
+        pieces: [HomePiece],
+        isVisible: (String?) -> Bool,
+        into groups: inout [PlanGroup],
+        topLevelIds: inout Set<String>
+    ) {
+        for child in parent.childElements where child.name == "furnitureGroup" {
+            let effectiveLevel = child.attribute("level") ?? inheritedLevel
+            if isVisible(effectiveLevel), let id = child.attribute("id"), !id.isEmpty {
+                let leafPieces = pieces.filter { $0.groupPath.contains(id) }
+                let directChildIds = child.childElements.compactMap { el -> String? in
+                    switch el.name {
+                    case "pieceOfFurniture", "doorOrWindow", "light", "shelfUnit", "furnitureGroup":
+                        return el.attribute("id")
+                    default:
+                        return nil
+                    }
+                }
+                let fallback = computeGroupBounds(from: leafPieces)
+                let x = sh3dParseNumber(child.attribute("x")) ?? fallback.x
+                let y = sh3dParseNumber(child.attribute("y")) ?? fallback.y
+                let angle = sh3dParseNumber(child.attribute("angle")) ?? 0.0
+                let width = sh3dParseNumber(child.attribute("width")) ?? fallback.width
+                let depth = sh3dParseNumber(child.attribute("depth")) ?? fallback.depth
+                let height = sh3dParseNumber(child.attribute("height")) ?? fallback.height
+                let elevation = sh3dParseNumber(child.attribute("elevation")) ?? fallback.elevation
+
+                groups.append(PlanGroup(
+                    id: id,
+                    name: child.attribute("name"),
+                    level: effectiveLevel,
+                    x: x,
+                    y: y,
+                    angle: angle,
+                    width: max(1.0, width),
+                    depth: max(1.0, depth),
+                    height: max(1.0, height),
+                    elevation: elevation,
+                    directChildIds: directChildIds,
+                    leafPieceIds: leafPieces.map(\.id)
+                ))
+                if isTopLevel {
+                    topLevelIds.insert(id)
+                }
+            }
+            collectGroups(
+                in: child,
+                inheritedLevel: effectiveLevel,
+                isTopLevel: false,
+                pieces: pieces,
+                isVisible: isVisible,
+                into: &groups,
+                topLevelIds: &topLevelIds
+            )
+        }
+    }
+
+    private static func computeGroupBounds(from pieces: [HomePiece]) -> (
+        x: Double, y: Double, width: Double, depth: Double, height: Double, elevation: Double
+    ) {
+        guard !pieces.isEmpty else { return (0, 0, 10, 10, 10, 0) }
+        var minX = Double.infinity
+        var maxX = -Double.infinity
+        var minY = Double.infinity
+        var maxY = -Double.infinity
+        var minZ = Double.infinity
+        var maxZ = -Double.infinity
+        for p in pieces {
+            for c in PlanGeometryMath.pieceCorners(p) {
+                minX = min(minX, c.x)
+                maxX = max(maxX, c.x)
+                minY = min(minY, c.y)
+                maxY = max(maxY, c.y)
+            }
+            minZ = min(minZ, p.elevation)
+            maxZ = max(maxZ, p.elevation + p.height)
+        }
+        return (
+            x: (minX + maxX) / 2.0,
+            y: (minY + maxY) / 2.0,
+            width: max(1.0, maxX - minX),
+            depth: max(1.0, maxY - minY),
+            height: max(1.0, maxZ - minZ),
+            elevation: minZ.isFinite ? minZ : 0.0
         )
     }
 }
@@ -275,11 +387,11 @@ enum PlanGeometryMath {
         return PlanPoint(x: cx * factor, y: cy * factor)
     }
 
-    static func pieceCorners(_ piece: HomePiece) -> [PlanPoint] {
-        let hw = piece.width / 2.0
-        let hd = piece.depth / 2.0
-        let c = cos(piece.angle)
-        let s = sin(piece.angle)
+    static func boxCorners(x: Double, y: Double, width: Double, depth: Double, angle: Double) -> [PlanPoint] {
+        let hw = width / 2.0
+        let hd = depth / 2.0
+        let c = cos(angle)
+        let s = sin(angle)
         let localCorners = [
             (-hw, -hd),
             (hw, -hd),
@@ -288,10 +400,18 @@ enum PlanGeometryMath {
         ]
         return localCorners.map { lx, ly in
             PlanPoint(
-                x: piece.x + lx * c - ly * s,
-                y: piece.y + lx * s + ly * c
+                x: x + lx * c - ly * s,
+                y: y + lx * s + ly * c
             )
         }
+    }
+
+    static func pieceCorners(_ piece: HomePiece) -> [PlanPoint] {
+        boxCorners(x: piece.x, y: piece.y, width: piece.width, depth: piece.depth, angle: piece.angle)
+    }
+
+    static func groupCorners(_ group: PlanGroup) -> [PlanPoint] {
+        boxCorners(x: group.x, y: group.y, width: group.width, depth: group.depth, angle: group.angle)
     }
 
     /// World positions of the 4 SH3D handles:
@@ -311,14 +431,96 @@ enum PlanGeometryMath {
         )
     }
 
-    static func pieceContains(_ piece: HomePiece, point: PlanPoint, tolerance: Double = 0) -> Bool {
-        let dx = point.x - piece.x
-        let dy = point.y - piece.y
-        let c = cos(-piece.angle)
-        let s = sin(-piece.angle)
+    static func groupHandlePositions(_ group: PlanGroup) -> (
+        rotate: PlanPoint,
+        elevation: PlanPoint,
+        height: PlanPoint,
+        resize: PlanPoint
+    ) {
+        let corners = groupCorners(group)
+        return (
+            rotate: corners[0],
+            elevation: corners[1],
+            height: corners[3],
+            resize: corners[2]
+        )
+    }
+
+    static func boxContains(
+        x: Double,
+        y: Double,
+        width: Double,
+        depth: Double,
+        angle: Double,
+        point: PlanPoint,
+        tolerance: Double = 0
+    ) -> Bool {
+        let dx = point.x - x
+        let dy = point.y - y
+        let c = cos(-angle)
+        let s = sin(-angle)
         let lx = dx * c - dy * s
         let ly = dx * s + dy * c
-        return abs(lx) <= piece.width / 2.0 + tolerance && abs(ly) <= piece.depth / 2.0 + tolerance
+        return abs(lx) <= width / 2.0 + tolerance && abs(ly) <= depth / 2.0 + tolerance
+    }
+
+    static func pieceContains(_ piece: HomePiece, point: PlanPoint, tolerance: Double = 0) -> Bool {
+        boxContains(x: piece.x, y: piece.y, width: piece.width, depth: piece.depth, angle: piece.angle, point: point, tolerance: tolerance)
+    }
+
+    static func groupContains(_ group: PlanGroup, point: PlanPoint, tolerance: Double = 0) -> Bool {
+        boxContains(x: group.x, y: group.y, width: group.width, depth: group.depth, angle: group.angle, point: point, tolerance: tolerance)
+    }
+
+    /// Computes live preview overrides for all leaf pieces inside `group` when the group transforms from `initial` to `next`.
+    static func transformGroupChildren(
+        _ group: PlanGroup,
+        from initial: PieceOverride,
+        to next: PieceOverride,
+        scene: LevelSceneData,
+        baseOverrides: [String: PieceOverride] = [:]
+    ) -> [String: PieceOverride] {
+        var result: [String: PieceOverride] = [:]
+        let dA = next.angle - initial.angle
+        let sx = next.width / max(0.01, initial.width)
+        let sy = next.depth / max(0.01, initial.depth)
+        let sz = next.height / max(0.01, initial.height)
+        let dElev = next.elevation - initial.elevation
+        let isPureTranslateOrRotate = abs(sx - 1.0) < 1e-6 && abs(sy - 1.0) < 1e-6
+
+        let cosI = cos(-initial.angle)
+        let sinI = sin(-initial.angle)
+        let cosN = cos(next.angle)
+        let sinN = sin(next.angle)
+
+        for leafId in group.leafPieceIds {
+            guard let piece = scene.pieces.first(where: { $0.id == leafId }) else { continue }
+            var ov = baseOverrides[leafId] ?? PieceOverride(from: piece)
+            let dx = ov.x - initial.x
+            let dy = ov.y - initial.y
+
+            if isPureTranslateOrRotate {
+                let c = cos(dA)
+                let s = sin(dA)
+                ov.x = next.x + dx * c - dy * s
+                ov.y = next.y + dx * s + dy * c
+                ov.angle += dA
+            } else {
+                let lx = dx * cosI - dy * sinI
+                let ly = dx * sinI + dy * cosI
+                let slx = lx * sx
+                let sly = ly * sy
+                ov.x = next.x + slx * cosN - sly * sinN
+                ov.y = next.y + slx * sinN + sly * cosN
+                ov.angle += dA
+                ov.width = max(1.0, ov.width * sx)
+                ov.depth = max(1.0, ov.depth * sy)
+            }
+            ov.height = max(1.0, ov.height * sz)
+            ov.elevation = max(0.0, ov.elevation + dElev)
+            result[leafId] = ov
+        }
+        return result
     }
 
     static func distanceToSegment(point: PlanPoint, a: PlanPoint, b: PlanPoint) -> Double {
@@ -337,7 +539,9 @@ enum PlanGeometryMath {
         selection: Set<String>,
         scene: LevelSceneData,
         viewport: PlanViewport,
-        pieceOverrides: [String: PieceOverride]
+        pieceOverrides: [String: PieceOverride],
+        wallOverrides: [String: WallEndpointOverride] = [:],
+        roomOverrides: [String: [PlanPoint]] = [:]
     ) -> PlanHandleKind? {
         guard selection.count == 1, let id = selection.first else { return nil }
         let hitRadius: Double = 9.0
@@ -357,17 +561,34 @@ enum PlanGeometryMath {
                     return kind
                 }
             }
+        } else if let rawGroup = scene.group(id: id) {
+            let group = pieceOverrides[id]?.applied(to: rawGroup) ?? rawGroup
+            let handles = groupHandlePositions(group)
+            let candidates: [(PlanHandleKind, PlanPoint)] = [
+                (.pieceRotate(pieceId: id), handles.rotate),
+                (.pieceElevation(pieceId: id), handles.elevation),
+                (.pieceHeight(pieceId: id), handles.height),
+                (.pieceResize(pieceId: id), handles.resize),
+            ]
+            for (kind, worldPos) in candidates {
+                let sp = viewport.screenPoint(for: worldPos)
+                if hypot(screenPoint.x - sp.x, screenPoint.y - sp.y) <= hitRadius {
+                    return kind
+                }
+            }
         } else if let wall = scene.walls.first(where: { $0.id == id }) {
-            let s = viewport.screenPoint(for: wall.start)
+            let ov = wallOverrides[id]
+            let s = viewport.screenPoint(for: ov?.start ?? wall.start)
             if hypot(screenPoint.x - s.x, screenPoint.y - s.y) <= hitRadius {
                 return .wallStart(wallId: id)
             }
-            let e = viewport.screenPoint(for: wall.end)
+            let e = viewport.screenPoint(for: ov?.end ?? wall.end)
             if hypot(screenPoint.x - e.x, screenPoint.y - e.y) <= hitRadius {
                 return .wallEnd(wallId: id)
             }
         } else if let room = scene.rooms.first(where: { $0.id == id }) {
-            for (idx, pt) in room.points.enumerated() {
+            let pts = roomOverrides[id] ?? room.points
+            for (idx, pt) in pts.enumerated() {
                 let sp = viewport.screenPoint(for: pt)
                 if hypot(screenPoint.x - sp.x, screenPoint.y - sp.y) <= hitRadius {
                     return .roomVertex(roomId: id, index: idx)
@@ -379,11 +600,17 @@ enum PlanGeometryMath {
     }
 
     /// Hit-tests in priority order: furniture > doorOrWindow > label > dimensionLine > wall > room.
+    /// Pieces belonging to a furnitureGroup resolve to their outermost group id.
     static func hitTest(
         worldPoint: PlanPoint,
         scene: LevelSceneData,
         scale: Double,
-        pieceOverrides: [String: PieceOverride] = [:]
+        pieceOverrides: [String: PieceOverride] = [:],
+        wallOverrides: [String: WallEndpointOverride] = [:],
+        roomOverrides: [String: [PlanPoint]] = [:],
+        labelOverrides: [String: PlanPoint] = [:],
+        dimensionOverrides: [String: PlanSegmentOverride] = [:],
+        selectedIds: Set<String> = []
     ) -> String? {
         let safeScale = max(scale, 0.05)
         let pieceTolerance = max(0.0, 2.0 / safeScale)
@@ -392,7 +619,7 @@ enum PlanGeometryMath {
         for piece in scene.pieces.reversed() where piece.kind != .doorOrWindow {
             let adjusted = pieceOverrides[piece.id]?.applied(to: piece) ?? piece
             if pieceContains(adjusted, point: worldPoint, tolerance: pieceTolerance) {
-                return piece.id
+                return piece.groupPath.first ?? piece.id
             }
         }
 
@@ -400,15 +627,24 @@ enum PlanGeometryMath {
         for piece in scene.pieces.reversed() where piece.kind == .doorOrWindow {
             let adjusted = pieceOverrides[piece.id]?.applied(to: piece) ?? piece
             if pieceContains(adjusted, point: worldPoint, tolerance: pieceTolerance) {
-                return piece.id
+                return piece.groupPath.first ?? piece.id
+            }
+        }
+
+        // 2b. Selected top-level group bounding box (clicking inside a group's dashed frame)
+        for group in scene.groups.reversed() where scene.topLevelGroupIds.contains(group.id) && selectedIds.contains(group.id) {
+            let adjusted = pieceOverrides[group.id]?.applied(to: group) ?? group
+            if groupContains(adjusted, point: worldPoint, tolerance: pieceTolerance) {
+                return group.id
             }
         }
 
         // 3. Labels
         for label in scene.labels.reversed() {
+            let pos = labelOverrides[label.id] ?? PlanPoint(x: label.x, y: label.y)
             let halfW = max(24.0, Double(max(label.text.count, 3)) * 3.6) / safeScale
             let halfH = 11.0 / safeScale
-            if abs(worldPoint.x - label.x) <= halfW && abs(worldPoint.y - label.y) <= halfH {
+            if abs(worldPoint.x - pos.x) <= halfW && abs(worldPoint.y - pos.y) <= halfH {
                 return label.id
             }
         }
@@ -416,22 +652,24 @@ enum PlanGeometryMath {
         // 4. Dimension lines
         let dimTolerance = 7.0 / safeScale
         for dim in scene.dimensionLines.reversed() {
-            let dx = dim.end.x - dim.start.x
-            let dy = dim.end.y - dim.start.y
+            let seg = dimensionOverrides[dim.id] ?? PlanSegmentOverride(start: dim.start, end: dim.end)
+            let dx = seg.end.x - seg.start.x
+            let dy = seg.end.y - seg.start.y
             let length = hypot(dx, dy)
             guard length > 1e-6 else { continue }
             let nx = -dy / length
             let ny = dx / length
-            let p1 = PlanPoint(x: dim.start.x + dim.offset * nx, y: dim.start.y + dim.offset * ny)
-            let p2 = PlanPoint(x: dim.end.x + dim.offset * nx, y: dim.end.y + dim.offset * ny)
+            let p1 = PlanPoint(x: seg.start.x + dim.offset * nx, y: seg.start.y + dim.offset * ny)
+            let p2 = PlanPoint(x: seg.end.x + dim.offset * nx, y: seg.end.y + dim.offset * ny)
             if distanceToSegment(point: worldPoint, a: p1, b: p2) <= dimTolerance {
                 return dim.id
             }
         }
 
         // 5. Walls
+        let outlines = scene.effectiveWallOutlines(overrides: wallOverrides)
         for wall in scene.walls.reversed() {
-            if let outline = scene.wallOutlines[wall.id], outline.count >= 3,
+            if let outline = outlines[wall.id], outline.count >= 3,
                Polygon2D.contains(outline, worldPoint) {
                 return wall.id
             }
@@ -439,12 +677,159 @@ enum PlanGeometryMath {
 
         // 6. Rooms
         for room in scene.rooms.reversed() {
-            if room.points.count >= 3, Polygon2D.contains(room.points, worldPoint) {
+            let pts = roomOverrides[room.id] ?? room.points
+            if pts.count >= 3, Polygon2D.contains(pts, worldPoint) {
                 return room.id
             }
         }
 
         return nil
+    }
+
+    // MARK: - Marquee Rect Intersection
+
+    static func elementsIntersectingRect(
+        _ rect: CGRect,
+        scene: LevelSceneData,
+        scale: Double,
+        pieceOverrides: [String: PieceOverride] = [:],
+        wallOverrides: [String: WallEndpointOverride] = [:],
+        roomOverrides: [String: [PlanPoint]] = [:],
+        labelOverrides: [String: PlanPoint] = [:],
+        dimensionOverrides: [String: PlanSegmentOverride] = [:]
+    ) -> Set<String> {
+        let minX = Double(rect.minX)
+        let maxX = Double(rect.maxX)
+        let minY = Double(rect.minY)
+        let maxY = Double(rect.maxY)
+        let worldRect = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+        var hits = Set<String>()
+
+        for piece in scene.pieces {
+            let adjusted = pieceOverrides[piece.id]?.applied(to: piece) ?? piece
+            let corners = pieceCorners(adjusted)
+            if polygonIntersectsRect(corners, rect: worldRect) {
+                hits.insert(piece.groupPath.first ?? piece.id)
+            }
+        }
+
+        let outlines = scene.effectiveWallOutlines(overrides: wallOverrides)
+        for wall in scene.walls {
+            if let outline = outlines[wall.id], outline.count >= 3 {
+                if polygonIntersectsRect(outline, rect: worldRect) {
+                    hits.insert(wall.id)
+                }
+            } else {
+                let ov = wallOverrides[wall.id]
+                if segmentIntersectsRect(ov?.start ?? wall.start, ov?.end ?? wall.end, rect: worldRect) {
+                    hits.insert(wall.id)
+                }
+            }
+        }
+
+        for room in scene.rooms {
+            let pts = roomOverrides[room.id] ?? room.points
+            if pts.count >= 3, polygonIntersectsRect(pts, rect: worldRect) {
+                hits.insert(room.id)
+            }
+        }
+
+        let safeScale = max(scale, 0.05)
+        for label in scene.labels {
+            let pos = labelOverrides[label.id] ?? PlanPoint(x: label.x, y: label.y)
+            let halfW = max(24.0, Double(max(label.text.count, 3)) * 3.6) / safeScale
+            let halfH = 11.0 / safeScale
+            let labelRect = CGRect(x: pos.x - halfW, y: pos.y - halfH, width: halfW * 2.0, height: halfH * 2.0)
+            if worldRect.intersects(labelRect) {
+                hits.insert(label.id)
+            }
+        }
+
+        for dim in scene.dimensionLines {
+            let seg = dimensionOverrides[dim.id] ?? PlanSegmentOverride(start: dim.start, end: dim.end)
+            let dx = seg.end.x - seg.start.x
+            let dy = seg.end.y - seg.start.y
+            let length = hypot(dx, dy)
+            guard length > 1e-6 else { continue }
+            let nx = -dy / length
+            let ny = dx / length
+            let p1 = PlanPoint(x: seg.start.x + dim.offset * nx, y: seg.start.y + dim.offset * ny)
+            let p2 = PlanPoint(x: seg.end.x + dim.offset * nx, y: seg.end.y + dim.offset * ny)
+            if segmentIntersectsRect(p1, p2, rect: worldRect) {
+                hits.insert(dim.id)
+            }
+        }
+
+        return hits
+    }
+
+    private static func polygonIntersectsRect(_ poly: [PlanPoint], rect: CGRect) -> Bool {
+        guard poly.count >= 3 else { return false }
+        for pt in poly {
+            if rect.contains(CGPoint(x: pt.x, y: pt.y)) {
+                return true
+            }
+        }
+        let rectCorners = [
+            PlanPoint(x: Double(rect.minX), y: Double(rect.minY)),
+            PlanPoint(x: Double(rect.maxX), y: Double(rect.minY)),
+            PlanPoint(x: Double(rect.maxX), y: Double(rect.maxY)),
+            PlanPoint(x: Double(rect.minX), y: Double(rect.maxY)),
+        ]
+        for corner in rectCorners {
+            if Polygon2D.contains(poly, corner) {
+                return true
+            }
+        }
+        for i in poly.indices {
+            let a = poly[i]
+            let b = poly[(i + 1) % poly.count]
+            if segmentIntersectsRect(a, b, rect: rect) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func segmentIntersectsRect(_ a: PlanPoint, _ b: PlanPoint, rect: CGRect) -> Bool {
+        if rect.contains(CGPoint(x: a.x, y: a.y)) || rect.contains(CGPoint(x: b.x, y: b.y)) {
+            return true
+        }
+        let minX = Double(rect.minX), maxX = Double(rect.maxX)
+        let minY = Double(rect.minY), maxY = Double(rect.maxY)
+        if max(a.x, b.x) < minX || min(a.x, b.x) > maxX || max(a.y, b.y) < minY || min(a.y, b.y) > maxY {
+            return false
+        }
+        let r0 = PlanPoint(x: minX, y: minY)
+        let r1 = PlanPoint(x: maxX, y: minY)
+        let r2 = PlanPoint(x: maxX, y: maxY)
+        let r3 = PlanPoint(x: minX, y: maxY)
+        return segmentsIntersect(a, b, r0, r1)
+            || segmentsIntersect(a, b, r1, r2)
+            || segmentsIntersect(a, b, r2, r3)
+            || segmentsIntersect(a, b, r3, r0)
+    }
+
+    private static func segmentsIntersect(_ a: PlanPoint, _ b: PlanPoint, _ c: PlanPoint, _ d: PlanPoint) -> Bool {
+        func ccw(_ p1: PlanPoint, _ p2: PlanPoint, _ p3: PlanPoint) -> Double {
+            (p2.x - p1.x) * (p3.y - p1.y) - (p2.y - p1.y) * (p3.x - p1.x)
+        }
+        let d1 = ccw(c, d, a)
+        let d2 = ccw(c, d, b)
+        let d3 = ccw(a, b, c)
+        let d4 = ccw(a, b, d)
+        if ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0)) {
+            return true
+        }
+        func onSeg(_ p: PlanPoint, _ q: PlanPoint, _ r: PlanPoint) -> Bool {
+            q.x <= max(p.x, r.x) + 1e-9 && q.x >= min(p.x, r.x) - 1e-9 &&
+            q.y <= max(p.y, r.y) + 1e-9 && q.y >= min(p.y, r.y) - 1e-9
+        }
+        if abs(d1) < 1e-9 && onSeg(c, a, d) { return true }
+        if abs(d2) < 1e-9 && onSeg(c, b, d) { return true }
+        if abs(d3) < 1e-9 && onSeg(a, c, b) { return true }
+        if abs(d4) < 1e-9 && onSeg(a, d, b) { return true }
+        return false
     }
 
     /// Axis-aligned wall distances from the rotated piece bounding box edges in 4 cardinal directions.

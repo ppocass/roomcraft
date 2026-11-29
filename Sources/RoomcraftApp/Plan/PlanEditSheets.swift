@@ -13,6 +13,8 @@ struct PlanEditElementSheet: View {
         switch element {
         case .piece(let piece):
             PieceEditSheet(piece: piece, store: store, onDismiss: onDismiss)
+        case .group(let group):
+            GroupEditSheet(group: group, store: store, onDismiss: onDismiss)
         case .wall(let wall):
             WallEditSheet(wall: wall, store: store, onDismiss: onDismiss)
         case .room(let room):
@@ -20,6 +22,108 @@ struct PlanEditElementSheet: View {
         case .label(let label):
             LabelEditSheet(label: label, store: store, onDismiss: onDismiss)
         }
+    }
+}
+
+private struct GroupEditSheet: View {
+    let group: PlanGroup
+    @ObservedObject var store: HomeStore
+    let onDismiss: () -> Void
+
+    @State private var nameText: String
+    @State private var xText: String
+    @State private var yText: String
+    @State private var elevationText: String
+    @State private var angleText: String
+    @State private var widthText: String
+    @State private var depthText: String
+    @State private var heightText: String
+
+    init(group: PlanGroup, store: HomeStore, onDismiss: @escaping () -> Void) {
+        self.group = group
+        self.store = store
+        self.onDismiss = onDismiss
+        _nameText = State(initialValue: group.name ?? "")
+        _xText = State(initialValue: PlanFormatters.numberField(group.x))
+        _yText = State(initialValue: PlanFormatters.numberField(group.y))
+        _elevationText = State(initialValue: PlanFormatters.numberField(group.elevation))
+        _angleText = State(initialValue: PlanFormatters.numberField(group.angle * 180.0 / .pi))
+        _widthText = State(initialValue: PlanFormatters.numberField(group.width))
+        _depthText = State(initialValue: PlanFormatters.numberField(group.depth))
+        _heightText = State(initialValue: PlanFormatters.numberField(group.height))
+    }
+
+    private var canSubmit: Bool {
+        PlanFormatters.parseNumber(xText) != nil
+            && PlanFormatters.parseNumber(yText) != nil
+            && PlanFormatters.parseNumber(elevationText) != nil
+            && PlanFormatters.parseNumber(angleText) != nil
+            && (PlanFormatters.parseNumber(widthText) ?? 0) > 0
+            && (PlanFormatters.parseNumber(depthText) ?? 0) > 0
+            && (PlanFormatters.parseNumber(heightText) ?? 0) > 0
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Modifier le groupe")
+                .font(.headline)
+
+            Form {
+                TextField("Nom", text: $nameText)
+                HStack {
+                    TextField("X (cm)", text: $xText)
+                    TextField("Y (cm)", text: $yText)
+                }
+                HStack {
+                    TextField("Élévation (cm)", text: $elevationText)
+                    TextField("Angle (°)", text: $angleText)
+                }
+                HStack {
+                    TextField("Largeur (cm)", text: $widthText)
+                    TextField("Profondeur (cm)", text: $depthText)
+                    TextField("Hauteur (cm)", text: $heightText)
+                }
+            }
+            .formStyle(.grouped)
+
+            HStack {
+                Spacer()
+                Button("Annuler") { onDismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Valider") { applyAndDismiss() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!canSubmit)
+            }
+        }
+        .padding(18)
+        .frame(width: 440)
+    }
+
+    private func applyAndDismiss() {
+        guard let x = PlanFormatters.parseNumber(xText),
+              let y = PlanFormatters.parseNumber(yText),
+              let elevation = PlanFormatters.parseNumber(elevationText),
+              let angleDeg = PlanFormatters.parseNumber(angleText),
+              let width = PlanFormatters.parseNumber(widthText), width > 0,
+              let depth = PlanFormatters.parseNumber(depthText), depth > 0,
+              let height = PlanFormatters.parseNumber(heightText), height > 0 else {
+            return
+        }
+        let trimmedName = nameText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextName: String? = trimmedName.isEmpty ? nil : trimmedName
+        let angleRad = angleDeg * .pi / 180.0
+        let groupId = group.id
+        let labelTitle = nextName ?? "groupe"
+
+        store.apply("Modifier \(labelTitle)") { doc in
+            try doc.movePiece(id: groupId, x: x, y: y, angle: angleRad)
+            try doc.resizePiece(id: groupId, width: width, depth: depth, height: height)
+            try doc.setPieceElevation(id: groupId, elevation: elevation)
+            try doc.updateElement(id: groupId) { el in
+                el.setAttribute("name", nextName)
+            }
+        }
+        onDismiss()
     }
 }
 

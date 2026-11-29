@@ -6,12 +6,15 @@ struct PlanCanvasView: View {
     let scene: LevelSceneData
     let viewport: PlanViewport
     let selection: Set<String>
+    let hoveredElementId: String?
     let toolMode: PlanToolMode
     let showGrid: Bool
     let lengthUnit: LengthUnit
     let pieceOverrides: [String: PieceOverride]
     let wallOverrides: [String: WallEndpointOverride]
     let roomOverrides: [String: [PlanPoint]]
+    let labelOverrides: [String: PlanPoint]
+    let dimensionOverrides: [String: PlanSegmentOverride]
     let dynamicDistances: DynamicWallDistances?
     let overlayPreview: PlanOverlayPreview
 
@@ -36,7 +39,10 @@ struct PlanCanvasView: View {
             drawGhostPieces(in: &context)
             drawLabels(in: &context)
             drawDimensionLines(in: &context)
+            drawGroupSelectionFrames(in: &context)
+            drawHoverOutline(outlines: effectiveWallOutlines, in: &context)
             drawOverlayPreview(in: &context)
+            drawMarqueeSelection(in: &context)
             drawSnapGuides(in: &context)
             if let dynamicDistances {
                 drawDynamicDistances(dynamicDistances, in: &context)
@@ -256,7 +262,8 @@ struct PlanCanvasView: View {
         for label in scene.labels {
             let trimmed = label.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
-            let pos = viewport.screenPoint(for: PlanPoint(x: label.x, y: label.y))
+            let worldPos = labelOverrides[label.id] ?? PlanPoint(x: label.x, y: label.y)
+            let pos = viewport.screenPoint(for: worldPos)
             let resolved = context.resolve(
                 Text(trimmed)
                     .font(.system(size: 12))
@@ -278,15 +285,144 @@ struct PlanCanvasView: View {
 
     private func drawDimensionLines(in context: inout GraphicsContext) {
         for dim in scene.dimensionLines {
+            let seg = dimensionOverrides[dim.id]
             drawSingleDimensionLine(
-                start: dim.start,
-                end: dim.end,
+                start: seg?.start ?? dim.start,
+                end: seg?.end ?? dim.end,
                 offset: dim.offset,
                 isSelected: selection.contains(dim.id),
                 isPreview: false,
                 in: &context
             )
         }
+    }
+
+    private func drawGroupSelectionFrames(in context: inout GraphicsContext) {
+        for rawGroup in scene.groups where selection.contains(rawGroup.id) {
+            let group = pieceOverrides[rawGroup.id]?.applied(to: rawGroup) ?? rawGroup
+            let center = viewport.screenPoint(for: PlanPoint(x: group.x, y: group.y))
+            let w = group.width * viewport.scale
+            let d = group.depth * viewport.scale
+            let rect = CGRect(x: -w / 2.0, y: -d / 2.0, width: w, height: d)
+            context.drawLayer { layer in
+                layer.translateBy(x: center.x, y: center.y)
+                layer.rotate(by: Angle(radians: group.angle))
+                layer.stroke(
+                    Path(rect),
+                    with: .color(.accentColor),
+                    style: StrokeStyle(lineWidth: 2.0, dash: [6, 4])
+                )
+            }
+        }
+    }
+
+    private func drawHoverOutline(outlines: [String: [PlanPoint]], in context: inout GraphicsContext) {
+        guard toolMode == .select,
+              let hoveredId = hoveredElementId,
+              !selection.contains(hoveredId) else {
+            return
+        }
+        let hoverColor = Color.accentColor.opacity(0.65)
+
+        if let rawPiece = scene.pieces.first(where: { $0.id == hoveredId }) {
+            let piece = pieceOverrides[hoveredId]?.applied(to: rawPiece) ?? rawPiece
+            let center = viewport.screenPoint(for: PlanPoint(x: piece.x, y: piece.y))
+            let w = piece.width * viewport.scale
+            let d = piece.depth * viewport.scale
+            let rect = CGRect(x: -w / 2.0, y: -d / 2.0, width: w, height: d)
+            context.drawLayer { layer in
+                layer.translateBy(x: center.x, y: center.y)
+                layer.rotate(by: Angle(radians: piece.angle))
+                layer.stroke(Path(rect), with: .color(hoverColor), lineWidth: 1.25)
+            }
+        } else if let rawGroup = scene.group(id: hoveredId) {
+            let group = pieceOverrides[hoveredId]?.applied(to: rawGroup) ?? rawGroup
+            let center = viewport.screenPoint(for: PlanPoint(x: group.x, y: group.y))
+            let w = group.width * viewport.scale
+            let d = group.depth * viewport.scale
+            let rect = CGRect(x: -w / 2.0, y: -d / 2.0, width: w, height: d)
+            context.drawLayer { layer in
+                layer.translateBy(x: center.x, y: center.y)
+                layer.rotate(by: Angle(radians: group.angle))
+                layer.stroke(
+                    Path(rect),
+                    with: .color(hoverColor),
+                    style: StrokeStyle(lineWidth: 1.25, dash: [5, 3])
+                )
+            }
+        } else if scene.walls.contains(where: { $0.id == hoveredId }),
+                  let outline = outlines[hoveredId], outline.count >= 3 {
+            var path = Path()
+            path.move(to: viewport.screenPoint(for: outline[0]))
+            for p in outline.dropFirst() {
+                path.addLine(to: viewport.screenPoint(for: p))
+            }
+            path.closeSubpath()
+            context.stroke(path, with: .color(hoverColor), lineWidth: 1.25)
+        } else if let room = scene.rooms.first(where: { $0.id == hoveredId }) {
+            let pts = roomOverrides[room.id] ?? room.points
+            guard pts.count >= 3 else { return }
+            var path = Path()
+            path.move(to: viewport.screenPoint(for: pts[0]))
+            for p in pts.dropFirst() {
+                path.addLine(to: viewport.screenPoint(for: p))
+            }
+            path.closeSubpath()
+            context.stroke(path, with: .color(hoverColor), lineWidth: 1.25)
+        } else if let label = scene.labels.first(where: { $0.id == hoveredId }) {
+            let trimmed = label.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            let worldPos = labelOverrides[label.id] ?? PlanPoint(x: label.x, y: label.y)
+            let pos = viewport.screenPoint(for: worldPos)
+            let resolved = context.resolve(
+                Text(trimmed)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Self.wallFillColor)
+            )
+            let size = resolved.measure(in: CGSize(width: 400, height: 200))
+            let box = CGRect(
+                x: pos.x - size.width / 2.0 - 4.0,
+                y: pos.y - size.height / 2.0 - 2.0,
+                width: size.width + 8.0,
+                height: size.height + 4.0
+            )
+            context.stroke(Path(box), with: .color(hoverColor), lineWidth: 1.25)
+        } else if let dim = scene.dimensionLines.first(where: { $0.id == hoveredId }) {
+            let seg = dimensionOverrides[dim.id]
+            let start = seg?.start ?? dim.start
+            let end = seg?.end ?? dim.end
+            let dx = end.x - start.x
+            let dy = end.y - start.y
+            let length = hypot(dx, dy)
+            guard length > 1e-6 else { return }
+            let nx = -dy / length
+            let ny = dx / length
+            let p1 = viewport.screenPoint(for: PlanPoint(x: start.x + dim.offset * nx, y: start.y + dim.offset * ny))
+            let p2 = viewport.screenPoint(for: PlanPoint(x: end.x + dim.offset * nx, y: end.y + dim.offset * ny))
+            var path = Path()
+            path.move(to: p1)
+            path.addLine(to: p2)
+            context.stroke(path, with: .color(hoverColor), lineWidth: 2.0)
+        }
+    }
+
+    private func drawMarqueeSelection(in context: inout GraphicsContext) {
+        guard let worldRect = overlayPreview.marqueeRect else { return }
+        let p0 = viewport.screenPoint(for: PlanPoint(x: Double(worldRect.minX), y: Double(worldRect.minY)))
+        let p1 = viewport.screenPoint(for: PlanPoint(x: Double(worldRect.maxX), y: Double(worldRect.maxY)))
+        let screenRect = CGRect(
+            x: min(p0.x, p1.x),
+            y: min(p0.y, p1.y),
+            width: abs(p1.x - p0.x),
+            height: abs(p1.y - p0.y)
+        )
+        let path = Path(screenRect)
+        context.fill(path, with: .color(Color.accentColor.opacity(0.10)))
+        context.stroke(
+            path,
+            with: .color(.accentColor),
+            style: StrokeStyle(lineWidth: 1.5, dash: [5, 3])
+        )
     }
 
     private func drawSingleDimensionLine(
@@ -470,6 +606,14 @@ struct PlanCanvasView: View {
             // Bottom-left: height (diamond / circle)
             drawDiamondHandle(at: viewport.screenPoint(for: handles.height), fill: .white, stroke: .accentColor, in: &context)
             // Bottom-right: width/depth resize (square handle)
+            drawSquareHandle(at: viewport.screenPoint(for: handles.resize), fill: .white, stroke: .accentColor, in: &context)
+        } else if let rawGroup = scene.group(id: id) {
+            let group = pieceOverrides[id]?.applied(to: rawGroup) ?? rawGroup
+            let handles = PlanGeometryMath.groupHandlePositions(group)
+
+            drawCircularHandle(at: viewport.screenPoint(for: handles.rotate), fill: .white, stroke: .accentColor, in: &context)
+            drawCircularHandle(at: viewport.screenPoint(for: handles.elevation), fill: .white, stroke: .accentColor, innerDot: true, in: &context)
+            drawDiamondHandle(at: viewport.screenPoint(for: handles.height), fill: .white, stroke: .accentColor, in: &context)
             drawSquareHandle(at: viewport.screenPoint(for: handles.resize), fill: .white, stroke: .accentColor, in: &context)
         } else if let wall = scene.walls.first(where: { $0.id == id }) {
             let ov = wallOverrides[id]
