@@ -1,19 +1,74 @@
 #if os(macOS)
 import SwiftUI
 
-/// Menu bar commands for File, Edit (Undo/Redo), and Window switching.
+/// Menu bar commands for File, Edit, Plan, Vue 3D, and Window switching.
 struct RoomcraftCommands: Commands {
     @ObservedObject var coordinator: AppCoordinator
+    @FocusedValue(\.planActions) private var planActions
+    @FocusedValue(\.view3DActions) private var view3DActions
+
+    private static let planTools: [(raw: String, title: String)] = [
+        ("select", "Sélection"),
+        ("hand", "Main"),
+        ("wall", "Murs"),
+        ("room", "Pièces"),
+        ("dimension", "Cotes"),
+        ("text", "Textes"),
+    ]
+
+    private static let view3DModes: [(raw: String, title: String)] = [
+        ("aerial", "Aérienne"),
+        ("top", "Dessus"),
+        ("front", "Face"),
+        ("walk", "Visite"),
+    ]
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
+            Button("Nouveau") {
+                coordinator.newPlan()
+            }
+            .keyboardShortcut("n", modifiers: .command)
+
             Button("Ouvrir...") {
                 coordinator.openFileWithPanel()
             }
             .keyboardShortcut("o", modifiers: .command)
+
+            Menu("Ouvrir récent") {
+                if coordinator.recentURLs.isEmpty {
+                    Button("Aucun document récent") {}
+                        .disabled(true)
+                } else {
+                    ForEach(coordinator.recentURLs, id: \.path) { url in
+                        Button(url.lastPathComponent) {
+                            coordinator.openPlanSafely(url: url)
+                        }
+                    }
+                }
+                Divider()
+                Button("Effacer le menu") {
+                    coordinator.clearRecents()
+                }
+                .disabled(coordinator.recentURLs.isEmpty)
+            }
         }
 
         CommandGroup(replacing: .saveItem) {
+            Button("Fermer la fenêtre") {
+                coordinator.closeKeyWindow()
+            }
+            .keyboardShortcut("w", modifiers: .command)
+            .disabled(!coordinator.hasKeyWindow)
+
+            Button("Fermer le document") {
+                coordinator.closeActiveDocument()
+            }
+            .keyboardShortcut("w", modifiers: [.command, .shift])
+            .disabled(!coordinator.hasActiveStore)
+
+            Divider()
+
             Button("Enregistrer") {
                 Task { await coordinator.saveActiveDocument() }
             }
@@ -24,13 +79,6 @@ struct RoomcraftCommands: Commands {
                 Task { await coordinator.saveActiveDocumentAs() }
             }
             .keyboardShortcut("s", modifiers: [.command, .shift])
-            .disabled(!coordinator.hasActiveStore)
-
-            Divider()
-
-            Button("Fermer le document") {
-                coordinator.closeActiveDocument()
-            }
             .disabled(!coordinator.hasActiveStore)
         }
 
@@ -46,6 +94,164 @@ struct RoomcraftCommands: Commands {
             }
             .keyboardShortcut("z", modifiers: [.command, .shift])
             .disabled(!coordinator.activeCanRedo)
+        }
+
+        CommandGroup(replacing: .pasteboard) {
+            Button("Couper") {
+                coordinator.performCut(planActions: planActions)
+            }
+            .keyboardShortcut("x", modifiers: .command)
+            .disabled(!canCutOrCopy)
+
+            Button("Copier") {
+                coordinator.performCopy(planActions: planActions)
+            }
+            .keyboardShortcut("c", modifiers: .command)
+            .disabled(!canCutOrCopy)
+
+            Button("Coller") {
+                coordinator.performPaste(planActions: planActions)
+            }
+            .keyboardShortcut("v", modifiers: .command)
+            .disabled(!canPaste)
+
+            Button("Dupliquer") {
+                planActions?.duplicate()
+            }
+            .keyboardShortcut("d", modifiers: .command)
+            .disabled(coordinator.isEditingText || planActions == nil || (planActions?.selectionCount ?? 0) == 0)
+
+            Button("Supprimer") {
+                coordinator.performDelete(planActions: planActions)
+            }
+            .disabled(!canDelete)
+
+            Divider()
+
+            Button("Tout sélectionner") {
+                coordinator.performSelectAll(planActions: planActions)
+            }
+            .keyboardShortcut("a", modifiers: .command)
+            .disabled(!canSelectAll)
+
+            Divider()
+
+            Button("Grouper") {
+                planActions?.group()
+            }
+            .keyboardShortcut("g", modifiers: .command)
+            .disabled(coordinator.isEditingText || !(planActions?.canGroup ?? false))
+
+            Button("Dissocier") {
+                planActions?.ungroup()
+            }
+            .keyboardShortcut("g", modifiers: [.command, .shift])
+            .disabled(coordinator.isEditingText || !(planActions?.canUngroup ?? false))
+
+            Divider()
+
+            Button("Modifier...") {
+                planActions?.modify()
+            }
+            .disabled(planActions == nil || (planActions?.selectionCount ?? 0) != 1)
+
+            Button("Pivoter de 90°") {
+                planActions?.rotate90()
+            }
+            .disabled(planActions == nil || (planActions?.selectionCount ?? 0) == 0)
+
+            Button("Modifier ce meuble") {
+                planActions?.editRecipe()
+            }
+            .disabled(!(planActions?.canEditRecipe ?? false))
+        }
+
+        CommandMenu("Plan") {
+            ForEach(Self.planTools, id: \.raw) { tool in
+                planToolToggle(tool.title, raw: tool.raw)
+            }
+
+            Divider()
+
+            Button("Zoom avant") {
+                if let planActions {
+                    planActions.zoomIn()
+                } else {
+                    view3DActions?.zoomIn()
+                }
+            }
+            .keyboardShortcut("+", modifiers: .command)
+            .disabled(planActions == nil && view3DActions == nil)
+
+            Button("Zoom arrière") {
+                if let planActions {
+                    planActions.zoomOut()
+                } else {
+                    view3DActions?.zoomOut()
+                }
+            }
+            .keyboardShortcut("-", modifiers: .command)
+            .disabled(planActions == nil && view3DActions == nil)
+
+            Button("Ajuster à la fenêtre") {
+                planActions?.zoomToFit()
+            }
+            .keyboardShortcut("0", modifiers: .command)
+            .disabled(planActions == nil)
+        }
+
+        CommandMenu("Vue 3D") {
+            ForEach(Self.view3DModes, id: \.raw) { mode in
+                view3DModeToggle(mode.title, raw: mode.raw)
+            }
+
+            Divider()
+
+            Toggle("Afficher les plafonds", isOn: Binding(
+                get: { view3DActions?.ceilingsVisible ?? false },
+                set: { _ in view3DActions?.toggleCeilings() }
+            ))
+            .disabled(view3DActions == nil)
+
+            Divider()
+
+            Menu("Points de vue") {
+                Button("Enregistrer ce point de vue...") {
+                    view3DActions?.saveViewpoint()
+                }
+                .disabled(view3DActions == nil)
+
+                Divider()
+
+                if let viewpoints = view3DActions?.viewpoints, !viewpoints.isEmpty {
+                    ForEach(viewpoints, id: \.id) { vp in
+                        Button(vp.name) {
+                            view3DActions?.goToViewpoint(vp.id)
+                        }
+                    }
+                } else {
+                    Button("Aucun point de vue enregistré") {}
+                        .disabled(true)
+                }
+            }
+            .disabled(view3DActions == nil)
+
+            Divider()
+
+            Button("Réinitialiser la vue") {
+                view3DActions?.resetView()
+            }
+            .disabled(view3DActions == nil)
+
+            Button("Zoom avant") {
+                view3DActions?.zoomIn()
+            }
+            .disabled(view3DActions == nil)
+
+            Button("Zoom arrière") {
+                view3DActions?.zoomOut()
+            }
+            .disabled(view3DActions == nil)
         }
 
         CommandGroup(before: .windowList) {
@@ -77,6 +283,26 @@ struct RoomcraftCommands: Commands {
         }
     }
 
+    private var canCutOrCopy: Bool {
+        if coordinator.isEditingText { return true }
+        return (planActions?.selectionCount ?? 0) > 0
+    }
+
+    private var canPaste: Bool {
+        if coordinator.isEditingText { return true }
+        return planActions?.canPaste ?? false
+    }
+
+    private var canDelete: Bool {
+        if coordinator.isEditingText { return true }
+        return (planActions?.selectionCount ?? 0) > 0
+    }
+
+    private var canSelectAll: Bool {
+        if coordinator.isEditingText { return true }
+        return planActions != nil
+    }
+
     private var undoTitle: String {
         if let label = coordinator.activeUndoLabel, !label.isEmpty {
             return "Annuler \(label)"
@@ -89,6 +315,30 @@ struct RoomcraftCommands: Commands {
             return "Rétablir \(label)"
         }
         return "Rétablir"
+    }
+
+    private func planToolToggle(_ title: String, raw: String) -> some View {
+        Toggle(title, isOn: Binding(
+            get: { planActions?.currentTool == raw },
+            set: { isOn in
+                if isOn {
+                    planActions?.setTool(raw)
+                }
+            }
+        ))
+        .disabled(planActions == nil)
+    }
+
+    private func view3DModeToggle(_ title: String, raw: String) -> some View {
+        Toggle(title, isOn: Binding(
+            get: { view3DActions?.currentMode == raw },
+            set: { isOn in
+                if isOn {
+                    view3DActions?.setMode(raw)
+                }
+            }
+        ))
+        .disabled(view3DActions == nil)
     }
 
     private func openForActive(_ kind: RoomcraftWindowKind) {

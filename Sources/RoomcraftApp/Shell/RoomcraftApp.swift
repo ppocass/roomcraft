@@ -62,19 +62,26 @@ struct RoomcraftApp: App {
 /// openWindow registration, and error alerts.
 private struct DocumentWindowContainer<Content: View>: View {
     @ObservedObject var store: HomeStore
+    @ObservedObject private var coordinator = AppCoordinator.shared
     let kind: RoomcraftWindowKind
     @ViewBuilder let content: () -> Content
     @Environment(\.openWindow) private var openWindow
 
     private var windowTitle: String {
-        let dirtySuffix = store.isModified ? " •" : ""
-        return "\(store.displayName) — \(kind.title)\(dirtySuffix)"
+        "\(store.displayName) — \(kind.title)"
     }
 
     var body: some View {
         content()
             .navigationTitle(windowTitle)
-            .background(WindowObserverView(storeId: store.id, kind: kind))
+            .background(
+                WindowObserverView(
+                    storeId: store.id,
+                    kind: kind,
+                    isModified: coordinator.isStoreDirty(store),
+                    representedURL: coordinator.isUntitled(store.id) ? nil : store.url
+                )
+            )
             .onAppear {
                 AppCoordinator.shared.registerOpenWindow { k, target in
                     openWindow(id: k.rawValue, value: target)
@@ -98,13 +105,25 @@ private struct DocumentWindowContainer<Content: View>: View {
 private struct WindowObserverView: NSViewRepresentable {
     let storeId: UUID
     let kind: RoomcraftWindowKind
+    let isModified: Bool
+    let representedURL: URL?
 
     func makeNSView(context: Context) -> ObserverNSView {
-        ObserverNSView(storeId: storeId, kind: kind)
+        ObserverNSView(
+            storeId: storeId,
+            kind: kind,
+            isModified: isModified,
+            representedURL: representedURL
+        )
     }
 
     func updateNSView(_ nsView: ObserverNSView, context: Context) {
-        nsView.update(storeId: storeId, kind: kind)
+        nsView.update(
+            storeId: storeId,
+            kind: kind,
+            isModified: isModified,
+            representedURL: representedURL
+        )
     }
 
     static func dismantleNSView(_ nsView: ObserverNSView, coordinator: ()) {
@@ -114,12 +133,16 @@ private struct WindowObserverView: NSViewRepresentable {
     final class ObserverNSView: NSView {
         private var storeId: UUID
         private var kind: RoomcraftWindowKind
+        private var isModified: Bool
+        private var representedURL: URL?
         private var tokens: [NSObjectProtocol] = []
         private weak var observedWindow: NSWindow?
 
-        init(storeId: UUID, kind: RoomcraftWindowKind) {
+        init(storeId: UUID, kind: RoomcraftWindowKind, isModified: Bool, representedURL: URL?) {
             self.storeId = storeId
             self.kind = kind
+            self.isModified = isModified
+            self.representedURL = representedURL
             super.init(frame: .zero)
         }
 
@@ -128,12 +151,26 @@ private struct WindowObserverView: NSViewRepresentable {
             fatalError("init(coder:) has not been implemented")
         }
 
-        func update(storeId: UUID, kind: RoomcraftWindowKind) {
+        func update(storeId: UUID, kind: RoomcraftWindowKind, isModified: Bool, representedURL: URL?) {
             let changed = self.storeId != storeId || self.kind != kind
             self.storeId = storeId
             self.kind = kind
-            if changed, let window = observedWindow {
-                AppCoordinator.shared.registerWindow(window, storeId: storeId, kind: kind)
+            self.isModified = isModified
+            self.representedURL = representedURL
+            if let window = observedWindow {
+                if changed {
+                    AppCoordinator.shared.registerWindow(window, storeId: storeId, kind: kind)
+                }
+                syncWindowDocumentState(window)
+            }
+        }
+
+        private func syncWindowDocumentState(_ window: NSWindow) {
+            if window.isDocumentEdited != isModified {
+                window.isDocumentEdited = isModified
+            }
+            if window.representedURL != representedURL {
+                window.representedURL = representedURL
             }
         }
 
@@ -144,6 +181,7 @@ private struct WindowObserverView: NSViewRepresentable {
             observedWindow = window
 
             AppCoordinator.shared.registerWindow(window, storeId: storeId, kind: kind)
+            syncWindowDocumentState(window)
             if window.isMainWindow || window.isKeyWindow {
                 StoreRegistry.shared.activeStoreId = storeId
             }
@@ -219,7 +257,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return .terminateNow
         }
 
-        let modifiedStores = StoreRegistry.shared.stores.values.filter { $0.isModified }
+        let modifiedStores = StoreRegistry.shared.stores.values.filter { AppCoordinator.shared.isStoreDirty($0) }
         guard !modifiedStores.isEmpty else {
             return .terminateNow
         }

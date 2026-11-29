@@ -43,11 +43,18 @@ struct LauncherView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Ouvrir un plan...") {
-                    coordinator.openFileWithPanel()
+                HStack(spacing: 10) {
+                    Button("Nouveau plan") {
+                        coordinator.newPlan()
+                    }
+                    .controlSize(.large)
+
+                    Button("Ouvrir un plan...") {
+                        coordinator.openFileWithPanel()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
             }
 
             Divider()
