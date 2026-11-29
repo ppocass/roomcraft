@@ -34,9 +34,10 @@ final class AppPreferences: ObservableObject {
     @Published var autosaveMinutes: Int { didSet { d.set(autosaveMinutes, forKey: "pref.autosaveMinutes") } }
 
     private init() {
-        func double(_ k: String, _ v: Double) -> Double { d.object(forKey: "pref." + k) as? Double ?? v }
-        func bool(_ k: String, _ v: Bool) -> Bool { d.object(forKey: "pref." + k) as? Bool ?? v }
-        unit = LengthUnit(rawValue: d.string(forKey: "pref.unit") ?? "") ?? .cm
+        let ud = UserDefaults.standard
+        let double: (String, Double) -> Double = { k, v in ud.object(forKey: "pref." + k) as? Double ?? v }
+        let bool: (String, Bool) -> Bool = { k, v in ud.object(forKey: "pref." + k) as? Bool ?? v }
+        unit = LengthUnit(rawValue: ud.string(forKey: "pref.unit") ?? "") ?? .cm
         magnetism = bool("magnetism", true)
         showGrid = bool("showGrid", true)
         mouseWheelZooms = bool("mouseWheelZooms", false)
@@ -45,13 +46,13 @@ final class AppPreferences: ObservableObject {
         newWallBaseboards = bool("newWallBaseboards", false)
         baseboardHeight = double("baseboardHeight", 8)
         baseboardThickness = double("baseboardThickness", 1)
-        baseboardColor = d.string(forKey: "pref.baseboardColor") ?? "#FFFFFF"
+        baseboardColor = ud.string(forKey: "pref.baseboardColor") ?? "#FFFFFF"
         aerialCenteredOnSelection = bool("aerialCenteredOnSelection", false)
         orbitSensitivity = double("orbitSensitivity", 1)
         walkSpeed = double("walkSpeed", 140)
         mouseLookSensitivity = double("mouseLookSensitivity", 1)
         invertMouseLookY = bool("invertMouseLookY", false)
-        autosaveMinutes = d.object(forKey: "pref.autosaveMinutes") as? Int ?? 0
+        autosaveMinutes = ud.object(forKey: "pref.autosaveMinutes") as? Int ?? 0
     }
 
     /// "123,4 cm" / "1234 mm" / "1,234 m" (French decimal comma).
