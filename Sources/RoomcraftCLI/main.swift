@@ -11,6 +11,10 @@ usage:
   roomcraft set-baseboard <in> <out> <wallIndex> <left|right> <height> <thickness> <RRGGBB>
   roomcraft wall-outlines <file.sh3d>              JSON {wallId: [[x,y],...]}
   roomcraft mcp-demo                               MCP stdio server with demo tools echo/add
+  roomcraft mcp <file.sh3d>                        MCP stdio server editing this file (SceneTools)
+  roomcraft export-obj <in.sh3d> <out.obj>         3D scene as OBJ + MTL (same name .mtl)
+  roomcraft place-furniture <in> <out> <recipe.json> <x> <y> [angleDeg]   bake + place a custom piece
+  roomcraft template <cabinet|table> <width> <height> <depth> > recipe.json
 """
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data((message + "\n").utf8))
@@ -25,6 +29,12 @@ case "wall-outlines":
     GeometryCommands.run(command, rest)
 case "mcp-demo":
     await MCPCommands.run(command, rest)
+case "mcp":
+    await SessionCommands.run(command, rest)
+case "export-obj":
+    SceneCommands.run(command, rest)
+case "place-furniture", "template":
+    FurnitureCommands.run(command, rest)
 default:
     fail(usage)
 }
