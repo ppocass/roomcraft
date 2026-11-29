@@ -6,6 +6,7 @@ struct RoomcraftCommands: Commands {
     @ObservedObject var coordinator: AppCoordinator
     @FocusedValue(\.planActions) private var planActions
     @FocusedValue(\.view3DActions) private var view3DActions
+    @Environment(\.openWindow) private var openWindow
 
     private static let planTools: [(raw: String, title: String)] = [
         ("select", "Sélection"),
@@ -79,6 +80,13 @@ struct RoomcraftCommands: Commands {
                 Task { await coordinator.saveActiveDocumentAs() }
             }
             .keyboardShortcut("s", modifiers: [.command, .shift])
+            .disabled(!coordinator.hasActiveStore)
+
+            Divider()
+
+            Button("Exporter en OBJ...") {
+                Task { await coordinator.exportActiveDocumentAsOBJ() }
+            }
             .disabled(!coordinator.hasActiveStore)
         }
 
@@ -164,6 +172,44 @@ struct RoomcraftCommands: Commands {
                 planActions?.editRecipe()
             }
             .disabled(!(planActions?.canEditRecipe ?? false))
+        }
+
+        CommandMenu("Mobilier") {
+            Button("Nouveau meuble...") {
+                openForActive(.furniture)
+            }
+            .keyboardShortcut("4", modifiers: .command)
+            .disabled(!coordinator.hasActiveStore)
+
+            Button("Modifier le meuble...") {
+                planActions?.editRecipe()
+            }
+            .disabled(!(planActions?.canEditRecipe ?? false))
+
+            Divider()
+
+            Button("Modifier...") {
+                planActions?.modify()
+            }
+            .keyboardShortcut("e", modifiers: .command)
+            .disabled(planActions == nil || (planActions?.selectionCount ?? 0) == 0)
+
+            Button("Pivoter de 90 degrés") {
+                planActions?.rotate90()
+            }
+            .disabled(planActions == nil || (planActions?.selectionCount ?? 0) == 0)
+
+            Divider()
+
+            Button("Grouper") {
+                planActions?.group()
+            }
+            .disabled(coordinator.isEditingText || !(planActions?.canGroup ?? false))
+
+            Button("Dissocier") {
+                planActions?.ungroup()
+            }
+            .disabled(coordinator.isEditingText || !(planActions?.canUngroup ?? false))
         }
 
         CommandMenu("Plan") {
@@ -276,10 +322,16 @@ struct RoomcraftCommands: Commands {
             Button("Nouveau meuble") {
                 openForActive(.furniture)
             }
-            .keyboardShortcut("4", modifiers: .command)
             .disabled(!coordinator.hasActiveStore)
 
             Divider()
+        }
+
+        CommandGroup(replacing: .help) {
+            Button("Raccourcis clavier et gestes") {
+                openWindow(id: "shortcuts")
+            }
+            .keyboardShortcut("?", modifiers: [.command, .shift])
         }
     }
 
