@@ -306,3 +306,22 @@ public enum RoomDetection {
         roomPolygonImpl(at: point, walls: walls)
     }
 }
+
+/// Furniture groups, SH3D semantics (HomeFurnitureGroup): children keep ABSOLUTE coordinates in Home.xml; the group's
+/// x/y/width/depth/height/elevation are the bounding box of its children (axis-aligned in the group's angle frame,
+/// angle 0 at creation). Moving / rotating / resizing a group transforms its children (see movePiece etc.).
+public extension XDocument {
+    /// Wraps top-level pieces of the same level into <furnitureGroup id="furnitureGroup-<uuid>" name level x y angle
+    /// width depth height elevation> inserted where the first of them was. Throws HomeError.badAttribute if an id is
+    /// not a top-level piece (pieceOfFurniture, doorOrWindow, light, shelfUnit, furnitureGroup) or levels differ,
+    /// HomeError.unknownId for unknown ids. Needs >= 2 ids. Returns the group id.
+    mutating func groupPieces(_ ids: [String], name: String) throws -> String {
+        fatalError("TODO: groupPieces")
+    }
+
+    /// Puts the children back at the group's place (absolute coordinates unchanged), removes the group,
+    /// returns the children ids in order.
+    mutating func ungroupPieces(_ groupId: String) throws -> [String] {
+        fatalError("TODO: ungroupPieces")
+    }
+}
