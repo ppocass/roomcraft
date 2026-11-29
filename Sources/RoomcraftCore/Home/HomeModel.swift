@@ -417,21 +417,11 @@ public extension XDocument {
 
     /// Sets x/y (and angle if given) of a pieceOfFurniture / doorOrWindow / light / furnitureGroup.
     mutating func movePiece(id: String, x: Double, y: Double, angle: Double? = nil) throws {
-        try updateElement(id: id) { el in
-            el.setAttribute("x", sh3dNumber(x))
-            el.setAttribute("y", sh3dNumber(y))
-            if let angle {
-                el.setAttribute("angle", sh3dNumber(angle))
-            }
-        }
+        try movePieceImpl(id: id, x: x, y: y, angle: angle)
     }
 
     mutating func resizePiece(id: String, width: Double, depth: Double, height: Double) throws {
-        try updateElement(id: id) { el in
-            el.setAttribute("width", sh3dNumber(width))
-            el.setAttribute("depth", sh3dNumber(depth))
-            el.setAttribute("height", sh3dNumber(height))
-        }
+        try resizePieceImpl(id: id, width: width, depth: depth, height: height)
     }
 
     /// Sets xStart/yStart/xEnd/yEnd of a wall. Does NOT move joined walls (caller decides).

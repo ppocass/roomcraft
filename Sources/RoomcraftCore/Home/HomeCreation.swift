@@ -239,11 +239,7 @@ public extension XDocument {
     }
 
     mutating func setPieceElevation(id: String, elevation: Double) throws {
-        guard root.name == "home" else { throw HomeError.notAHome }
-        guard elevation.isFinite else { throw HomeError.badAttribute(elementId: id, attribute: "elevation") }
-        try updateElement(id: id) { el in
-            el.setAttribute("elevation", sh3dNumber(elevation))
-        }
+        try setPieceElevationImpl(id: id, elevation: elevation)
     }
 
     /// XML fragment for the clipboard: <roomcraftClipboard version="1"> + copies of the elements </roomcraftClipboard>.
@@ -316,12 +312,12 @@ public extension XDocument {
     /// not a top-level piece (pieceOfFurniture, doorOrWindow, light, shelfUnit, furnitureGroup) or levels differ,
     /// HomeError.unknownId for unknown ids. Needs >= 2 ids. Returns the group id.
     mutating func groupPieces(_ ids: [String], name: String) throws -> String {
-        fatalError("TODO: groupPieces")
+        try groupPiecesImpl(ids, name: name)
     }
 
     /// Puts the children back at the group's place (absolute coordinates unchanged), removes the group,
     /// returns the children ids in order.
     mutating func ungroupPieces(_ groupId: String) throws -> [String] {
-        fatalError("TODO: ungroupPieces")
+        try ungroupPiecesImpl(groupId)
     }
 }

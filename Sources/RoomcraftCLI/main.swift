@@ -19,6 +19,9 @@ usage:
   roomcraft add-room-at <in> <out> <x> <y> [name]
   roomcraft delete <in> <out> <id>...
   roomcraft duplicate <in> <out> <dx> <dy> <id>...
+  roomcraft group <in> <out> <name> <id>...
+  roomcraft ungroup <in> <out> <groupId>
+  roomcraft move-piece-id <in> <out> <id> <x> <y> [angleDeg]
 """
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data((message + "\n").utf8))
@@ -39,7 +42,7 @@ case "export-obj":
     SceneCommands.run(command, rest)
 case "place-furniture", "template":
     FurnitureCommands.run(command, rest)
-case "add-walls", "add-room-at", "delete", "duplicate":
+case "add-walls", "add-room-at", "delete", "duplicate", "group", "ungroup", "move-piece-id":
     EditCommands.run(command, rest)
 default:
     fail(usage)

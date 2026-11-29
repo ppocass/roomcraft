@@ -12,6 +12,12 @@ enum EditCommands {
             runDelete(args)
         case "duplicate":
             runDuplicate(args)
+        case "group":
+            runGroup(args)
+        case "ungroup":
+            runUngroup(args)
+        case "move-piece-id":
+            runMovePieceId(args)
         default:
             fail("unknown edit command: \(command)")
         }
@@ -133,6 +139,73 @@ enum EditCommands {
             print(newIds.joined(separator: " "))
         } catch {
             fail("duplicate failed: \(error)")
+        }
+    }
+
+    private static func runGroup(_ args: [String]) {
+        guard args.count >= 4 else {
+            fail("usage: roomcraft group <in.sh3d> <out.sh3d> <name> <id>...")
+        }
+        let inPath = args[0]
+        let outPath = args[1]
+        let name = args[2]
+        let ids = Array(args.dropFirst(3))
+
+        do {
+            var doc = try Sh3dDocument.open(url: URL(fileURLWithPath: inPath))
+            let groupId = try doc.home.groupPieces(ids, name: name)
+            try doc.save(to: URL(fileURLWithPath: outPath))
+            print(groupId)
+        } catch {
+            fail("group failed: \(error)")
+        }
+    }
+
+    private static func runUngroup(_ args: [String]) {
+        guard args.count == 3 else {
+            fail("usage: roomcraft ungroup <in.sh3d> <out.sh3d> <groupId>")
+        }
+        let inPath = args[0]
+        let outPath = args[1]
+        let groupId = args[2]
+
+        do {
+            var doc = try Sh3dDocument.open(url: URL(fileURLWithPath: inPath))
+            let childIds = try doc.home.ungroupPieces(groupId)
+            try doc.save(to: URL(fileURLWithPath: outPath))
+            print(childIds.joined(separator: " "))
+        } catch {
+            fail("ungroup failed: \(error)")
+        }
+    }
+
+    private static func runMovePieceId(_ args: [String]) {
+        guard args.count == 5 || args.count == 6 else {
+            fail("usage: roomcraft move-piece-id <in.sh3d> <out.sh3d> <id> <x> <y> [angleDeg]")
+        }
+        let inPath = args[0]
+        let outPath = args[1]
+        let id = args[2]
+        guard let x = Double(args[3]), x.isFinite,
+              let y = Double(args[4]), y.isFinite else {
+            fail("invalid coordinates: \(args[3]), \(args[4])")
+        }
+        let angleRad: Double?
+        if args.count == 6 {
+            guard let deg = Double(args[5]), deg.isFinite else {
+                fail("invalid angleDeg: \(args[5])")
+            }
+            angleRad = deg * .pi / 180.0
+        } else {
+            angleRad = nil
+        }
+
+        do {
+            var doc = try Sh3dDocument.open(url: URL(fileURLWithPath: inPath))
+            try doc.home.movePiece(id: id, x: x, y: y, angle: angleRad)
+            try doc.save(to: URL(fileURLWithPath: outPath))
+        } catch {
+            fail("move-piece-id failed: \(error)")
         }
     }
 
