@@ -55,6 +55,7 @@ public enum HomePieceKind: String, Codable, Equatable, Sendable {
     case furniture       // <pieceOfFurniture>
     case doorOrWindow    // <doorOrWindow>
     case light           // <light>
+    case shelfUnit       // <shelfUnit> (SH3D 7.x furniture with shelves)
 }
 
 public struct HomePiece: Codable, Equatable, Sendable {
@@ -138,7 +139,7 @@ public struct HomeSnapshot: Codable, Equatable, Sendable {
                 parsedWalls.append(try Self.parseWall(child))
             case "room":
                 parsedRooms.append(try Self.parseRoom(child))
-            case "pieceOfFurniture", "doorOrWindow", "light", "furnitureGroup":
+            case "pieceOfFurniture", "doorOrWindow", "light", "shelfUnit", "furnitureGroup":
                 try Self.collectPieces(child, inheritedLevel: nil, groupPath: [], into: &parsedPieces)
             case "label":
                 parsedLabels.append(try Self.parseLabel(child))
@@ -305,7 +306,7 @@ public struct HomeSnapshot: Codable, Equatable, Sendable {
             let nextPath = groupPath + [groupId]
             for child in el.childElements {
                 switch child.name {
-                case "pieceOfFurniture", "doorOrWindow", "light", "furnitureGroup":
+                case "pieceOfFurniture", "doorOrWindow", "light", "shelfUnit", "furnitureGroup":
                     try collectPieces(child, inheritedLevel: effectiveLevel, groupPath: nextPath, into: &pieces)
                 default:
                     break
@@ -319,6 +320,7 @@ public struct HomeSnapshot: Codable, Equatable, Sendable {
         case "pieceOfFurniture": kind = .furniture
         case "doorOrWindow": kind = .doorOrWindow
         case "light": kind = .light
+        case "shelfUnit": kind = .shelfUnit
         default: return
         }
 
