@@ -202,6 +202,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         SnapshotRunner.shared.armWatchdogIfNeeded()
         if !SnapshotRunner.isEnabled {
             MCPServerController.shared.startIfConfigured()
+            AutosaveController.shared.start()
         }
     }
 
