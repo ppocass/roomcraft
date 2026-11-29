@@ -44,7 +44,9 @@ final class AutosaveController {
         isSaving = true
         defer { isSaving = false }
 
-        let targets = StoreRegistry.shared.stores.values.filter { $0.isModified && $0.url != nil }
+        let targets = StoreRegistry.shared.stores.values.filter {
+            $0.isModified && $0.url != nil && !AppCoordinator.shared.isUntitled($0.id)
+        }
         for store in targets {
             await store.save()
         }

@@ -37,6 +37,7 @@ struct FurnitureEditorView: View {
             }
         }
         .frame(minWidth: 960, minHeight: 620)
+        .focusedSceneValue(\.furnitureEditorActions, currentFurnitureEditorActions)
         .background(WindowRootProbe(snapshotBridge: snapshotBridge))
         .onAppear {
             let bridge = snapshotBridge
@@ -47,6 +48,21 @@ struct FurnitureEditorView: View {
         .onDisappear {
             store.snapshotProviders[.furniture] = nil
         }
+        .onChange(of: store.revision) { _, _ in
+            // The edited piece may have been deleted in the plan (or its creation undone with Cmd-Z).
+            if let pieceId = model.activePieceId, store.document.home.element(id: pieceId) == nil {
+                model.detachFromDocument(message: "Le meuble modifié n'existe plus dans le plan : « Placer dans le plan » en créera un nouveau.")
+            }
+        }
+    }
+
+    private var currentFurnitureEditorActions: FurnitureEditorCommandActions {
+        FurnitureEditorCommandActions(
+            canUndo: !model.isImportedReadOnly && model.canUndo,
+            canRedo: !model.isImportedReadOnly && model.canRedo,
+            undo: { model.undo() },
+            redo: { model.redo() }
+        )
     }
 
     private var editorContent: some View {
@@ -104,28 +120,35 @@ struct FurnitureEditorView: View {
                 "Nom du meuble",
                 text: Binding(
                     get: { model.recipe.name },
-                    set: { model.setRecipeName($0) }
+                    set: { newName in
+                        model.beginTextEditing(.recipeName)
+                        model.setRecipeName(newName)
+                    }
                 )
             )
             .textFieldStyle(.roundedBorder)
             .frame(width: 200)
+            .onSubmit { model.endTextEditing() }
 
+            // Cmd-Z / Maj-Cmd-Z go through the menu bar (RoomcraftCommands), which routes them to the focused
+            // text field, then to this editor, then to the plan.
             HStack(spacing: 4) {
                 Button("Annuler") {
                     model.undo()
                 }
                 .disabled(!model.canUndo)
-                .keyboardShortcut("z", modifiers: .command)
+                .help("Annuler la dernière modification du meuble (Cmd-Z)")
 
                 Button("Rétablir") {
                     model.redo()
                 }
                 .disabled(!model.canRedo)
-                .keyboardShortcut("z", modifiers: [.command, .shift])
+                .help("Rétablir la modification annulée (Maj-Cmd-Z)")
             }
 
             Toggle("mm", isOn: $model.useMillimeters)
                 .toggleStyle(.checkbox)
+                .help("Afficher et saisir les cotes en millimètres")
 
             Menu("Modèles") {
                 Button("Armoire…") {
@@ -135,6 +158,7 @@ struct FurnitureEditorView: View {
                     showTableSheet = true
                 }
             }
+            .help("Partir d'un modèle d'armoire ou de table (remplace les pièces actuelles)")
 
             Spacer()
 
@@ -145,6 +169,9 @@ struct FurnitureEditorView: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(model.isSaving || model.recipe.parts.isEmpty)
+            .help(model.activePieceId == nil
+                  ? "Créer le meuble dans le plan"
+                  : "Appliquer les modifications au meuble du plan")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
