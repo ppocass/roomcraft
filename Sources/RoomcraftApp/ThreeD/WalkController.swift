@@ -160,7 +160,7 @@ final class WalkInputHandler {
 /// Shared first-person walk simulation, door/light interaction, and HUD controller.
 @MainActor
 final class WalkController {
-    static let interactionMaxDistance: Double = 250.0
+    nonisolated static let interactionMaxDistance: Double = 250.0
     static let doorAnimationDuration: TimeInterval = 0.4
     static let lightOnIntensity: CGFloat = 800
 
