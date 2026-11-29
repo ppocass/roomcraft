@@ -78,7 +78,7 @@ public enum XMLCodec {
     /// Decodes &lt; &gt; &amp; &quot; &apos; &#NN; &#xHH; in text and attribute values.
     /// Throws XMLCodecError.malformed on mismatched/unclosed tags, bad entities, missing root.
     public static func parse(_ data: Data) throws -> XDocument {
-        fatalError("TODO: XMLCodec.parse")
+        try XMLParse.parse(data)
     }
 
     /// Writes declaration, then "\n" + doctype if present, prolog, root, epilog.
@@ -86,6 +86,6 @@ public enum XMLCodec {
     /// & < > and \r in text. Element with no children is written self-closing: <name a="1"/>.
     /// Contract: parse(serialize(d)) == d.
     public static func serialize(_ document: XDocument) -> Data {
-        fatalError("TODO: XMLCodec.serialize")
+        XMLSerialize.serialize(document)
     }
 }
