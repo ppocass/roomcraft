@@ -162,6 +162,7 @@ enum PlanEditableElement: Identifiable, Equatable {
     case wall(HomeWall)
     case room(HomeRoom)
     case label(HomeLabel)
+    case dimensionLine(HomeDimensionLine)
 
     var id: String {
         switch self {
@@ -170,6 +171,7 @@ enum PlanEditableElement: Identifiable, Equatable {
         case .wall(let w): return "wall:\(w.id)"
         case .room(let r): return "room:\(r.id)"
         case .label(let l): return "label:\(l.id)"
+        case .dimensionLine(let d): return "dimensionLine:\(d.id)"
         }
     }
 }

@@ -422,10 +422,11 @@ private struct BaseboardEditorSection: View {
 
     @State private var heightText = ""
     @State private var thicknessText = ""
+    /// Couleur choisie dans le sélecteur, appliquée une fois le choix terminé (0,4 s sans changement).
+    @State private var pickerColor: Color = .white
+    @State private var colorCommitTask: Task<Void, Never>?
 
-    private var sideLabel: String {
-        side == .left ? "gauche" : "droite"
-    }
+    private var sideLabel: String { side == .left ? "gauche" : "droite" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -433,7 +434,12 @@ private struct BaseboardEditorSection: View {
                 get: { baseboard != nil },
                 set: { enabled in
                     if enabled {
-                        let created = baseboard ?? HomeBaseboard(thickness: 1.5, height: 8.0, color: 0xFFFFFFFF)
+                        let prefs = AppPreferences.shared
+                        let created = baseboard ?? HomeBaseboard(
+                            thickness: prefs.baseboardThickness,
+                            height: prefs.baseboardHeight,
+                            color: PlanFormatters.argb(fromHex: prefs.baseboardColor) ?? 0xFFFFFFFF
+                        )
                         store.apply("Activer plinthe \(sideLabel)") { doc in
                             try doc.setBaseboard(wallId: wallId, side: side, created)
                         }
@@ -477,14 +483,10 @@ private struct BaseboardEditorSection: View {
                     ColorPicker(
                         "",
                         selection: Binding(
-                            get: { PlanFormatters.color(fromARGB: bb.color) },
+                            get: { pickerColor },
                             set: { newColor in
-                                let argb = PlanFormatters.argb(from: newColor)
-                                guard argb != bb.color else { return }
-                                let updated = HomeBaseboard(thickness: bb.thickness, height: bb.height, color: argb, texture: bb.texture)
-                                store.apply("Couleur plinthe \(sideLabel)") { doc in
-                                    try doc.setBaseboard(wallId: wallId, side: side, updated)
-                                }
+                                pickerColor = newColor
+                                scheduleColorCommit()
                             }
                         ),
                         supportsOpacity: false
@@ -495,12 +497,47 @@ private struct BaseboardEditorSection: View {
         }
         .onAppear(perform: syncFields)
         .onChange(of: baseboard) { _, _ in syncFields() }
+        .onDisappear {
+            colorCommitTask?.cancel()
+            colorCommitTask = nil
+            commitColorIfNeeded()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+            // Fin du choix de couleur (la roue se ferme) : un seul pas d'annulation.
+            colorCommitTask?.cancel()
+            colorCommitTask = nil
+            commitColorIfNeeded()
+        }
+    }
+
+    /// Groups the continuous updates of the ColorPicker: the colour is written once the user stops changing it for
+    /// 0.4 s (or when the colour well closes), so one colour choice is one undo step.
+    private func scheduleColorCommit() {
+        colorCommitTask?.cancel()
+        colorCommitTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            commitColorIfNeeded()
+        }
+    }
+
+    private func commitColorIfNeeded() {
+        guard let bb = baseboard else { return }
+        let argb = PlanFormatters.argb(from: pickerColor)
+        guard argb != bb.color else { return }
+        let updated = HomeBaseboard(thickness: bb.thickness, height: bb.height, color: argb, texture: bb.texture)
+        store.apply("Couleur plinthe \(sideLabel)") { doc in
+            try doc.setBaseboard(wallId: wallId, side: side, updated)
+        }
     }
 
     private func syncFields() {
         if let bb = baseboard {
             heightText = PlanFormatters.numberField(bb.height)
             thicknessText = PlanFormatters.numberField(bb.thickness)
+            if colorCommitTask == nil {
+                pickerColor = PlanFormatters.color(fromARGB: bb.color)
+            }
         } else {
             heightText = ""
             thicknessText = ""
@@ -536,10 +573,13 @@ private struct RoomInspectorSection: View {
     }
 }
 
+/// The value is written only when the edition ends (Entrée or perte de focus), so typing "120" is one undo step.
 private struct InspectorTextFieldRow: View {
     let label: String
     @Binding var text: String
     let onCommit: () -> Void
+
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         HStack {
@@ -551,7 +591,13 @@ private struct InspectorTextFieldRow: View {
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 120)
                 .multilineTextAlignment(.trailing)
+                .focused($isFocused)
                 .onSubmit(onCommit)
+                .onChange(of: isFocused) { wasFocused, focused in
+                    if wasFocused, !focused {
+                        onCommit()
+                    }
+                }
         }
     }
 }

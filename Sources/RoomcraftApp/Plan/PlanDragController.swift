@@ -28,7 +28,6 @@ final class PlanDragController: ObservableObject {
     @Published var valueBubble: PlanValueBubble?
     @Published var marqueeWorldRect: CGRect?
     @Published var hoveredElementId: String?
-    @Published var pasteboardRevision: Int = 0
 
     private var armedPrimaryId: String?
     private var armedMouseDownScreen: CGPoint = .zero
@@ -1393,7 +1392,6 @@ final class PlanDragController: ObservableObject {
             pb.setString(xml, forType: .string)
             lastClipboardXML = xml
             pasteChainCount = 0
-            pasteboardRevision &+= 1
             return xml
         } catch {
             store.lastError = "Copier : \(error)"
@@ -1560,6 +1558,14 @@ final class PlanDragController: ObservableObject {
         }
     }
 
+    /// True when at least one selected id is a furniture piece or a furniture group (the only elements that turn).
+    func selectionContainsFurniture(selection: Set<String>, scene: LevelSceneData, home: XDocument) -> Bool {
+        if scene.pieces.contains(where: { selection.contains($0.id) }) {
+            return true
+        }
+        return selection.contains { home.element(id: $0)?.name == "furnitureGroup" }
+    }
+
     func selectAllInCurrentLevel(scene: LevelSceneData, store: HomeStore) {
         let topLevelPieces = scene.pieces.filter { $0.groupPath.isEmpty }.map(\.id)
         let allIds = scene.walls.map(\.id)
@@ -1586,6 +1592,9 @@ final class PlanDragController: ObservableObject {
         }
         if let label = scene.labels.first(where: { $0.id == id }) {
             return .label(label)
+        }
+        if let dim = scene.dimensionLines.first(where: { $0.id == id }) {
+            return .dimensionLine(dim)
         }
         return nil
     }
