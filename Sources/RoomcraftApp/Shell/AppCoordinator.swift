@@ -366,6 +366,45 @@ final class AppCoordinator: ObservableObject {
         _ = await saveStoreAs(store)
     }
 
+    func exportActiveDocumentAsOBJ() async {
+        guard let store = StoreRegistry.shared.activeStore else { return }
+        let panel = NSSavePanel()
+        panel.title = "Exporter en OBJ"
+        panel.prompt = "Exporter"
+        panel.allowedContentTypes = [UTType(filenameExtension: "obj") ?? .data]
+        panel.nameFieldStringValue = "\(store.displayName).obj"
+        if !isUntitled(store.id), let existingDir = store.url?.deletingLastPathComponent() {
+            panel.directoryURL = existingDir
+        }
+        guard panel.runModal() == .OK, let selectedURL = panel.url else {
+            return
+        }
+
+        let dirURL = selectedURL.deletingLastPathComponent()
+        let rawBaseName = selectedURL.deletingPathExtension().lastPathComponent
+        let baseName = rawBaseName.isEmpty ? store.displayName : rawBaseName
+        let mtlFileName = "\(baseName).mtl"
+        let objURL = dirURL.appendingPathComponent("\(baseName).obj")
+        let mtlURL = dirURL.appendingPathComponent(mtlFileName)
+        let document = store.document
+
+        do {
+            let exported = try await Task.detached {
+                let parts = try SceneBuilder.build(document)
+                return SceneExport.obj(parts, mtlFileName: mtlFileName)
+            }.value
+            try exported.obj.write(to: objURL, atomically: true, encoding: .utf8)
+            try exported.mtl.write(to: mtlURL, atomically: true, encoding: .utf8)
+        } catch {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Impossible d'exporter le plan en OBJ"
+            alert.informativeText = error.localizedDescription
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+        }
+    }
+
     func closeKeyWindow() {
         guard let keyWin = NSApp?.keyWindow else { return }
         pruneDeadWindows()

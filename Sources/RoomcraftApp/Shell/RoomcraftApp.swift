@@ -55,6 +55,11 @@ struct RoomcraftApp: App {
         Settings {
             PreferencesView()
         }
+
+        Window("Raccourcis clavier et gestes", id: "shortcuts") {
+            ShortcutsView()
+        }
+        .defaultSize(width: 640, height: 580)
     }
 }
 
