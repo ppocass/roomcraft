@@ -1,27 +1,256 @@
 #if os(macOS)
-import SwiftUI
+import AppKit
 import RoomcraftCore
+import SwiftUI
 
-/// App entry (minimal socle; the shell arm replaces it with menus, open/save, MCP server, snapshot mode).
 @main
 struct RoomcraftApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var registry = StoreRegistry.shared
+    @StateObject private var coordinator = AppCoordinator.shared
+
+    init() {
+        SnapshotRunner.shared.armWatchdogIfNeeded()
+    }
 
     var body: some Scene {
         WindowGroup("Roomcraft", id: "launcher") {
-            Text("Roomcraft").frame(minWidth: 480, minHeight: 320)
+            LauncherView()
         }
+
         WindowGroup(RoomcraftWindowKind.plan.title, id: RoomcraftWindowKind.plan.rawValue, for: WindowTarget.self) { $target in
-            if let t = target, let store = registry.store(t.storeId) { PlanEditorView(store: store) }
+            if let t = target, let store = registry.store(t.storeId) {
+                DocumentWindowContainer(store: store, kind: .plan) {
+                    PlanEditorView(store: store)
+                }
+            }
         }
+
         WindowGroup(RoomcraftWindowKind.orbit.title, id: RoomcraftWindowKind.orbit.rawValue, for: WindowTarget.self) { $target in
-            if let t = target, let store = registry.store(t.storeId) { Orbit3DView(store: store) }
+            if let t = target, let store = registry.store(t.storeId) {
+                DocumentWindowContainer(store: store, kind: .orbit) {
+                    Orbit3DView(store: store)
+                }
+            }
         }
+
         WindowGroup(RoomcraftWindowKind.walk.title, id: RoomcraftWindowKind.walk.rawValue, for: WindowTarget.self) { $target in
-            if let t = target, let store = registry.store(t.storeId) { WalkView(store: store) }
+            if let t = target, let store = registry.store(t.storeId) {
+                DocumentWindowContainer(store: store, kind: .walk) {
+                    WalkView(store: store)
+                }
+            }
         }
+
         WindowGroup(RoomcraftWindowKind.furniture.title, id: RoomcraftWindowKind.furniture.rawValue, for: WindowTarget.self) { $target in
-            if let t = target, let store = registry.store(t.storeId) { FurnitureEditorView(store: store, pieceId: t.pieceId) }
+            if let t = target, let store = registry.store(t.storeId) {
+                DocumentWindowContainer(store: store, kind: .furniture) {
+                    FurnitureEditorView(store: store, pieceId: t.pieceId)
+                }
+            }
+        }
+        .commands {
+            RoomcraftCommands(coordinator: coordinator)
+        }
+    }
+}
+
+/// Wraps each document view to maintain window title, active-store tracking,
+/// openWindow registration, and error alerts.
+private struct DocumentWindowContainer<Content: View>: View {
+    @ObservedObject var store: HomeStore
+    let kind: RoomcraftWindowKind
+    @ViewBuilder let content: () -> Content
+    @Environment(\.openWindow) private var openWindow
+
+    private var windowTitle: String {
+        let dirtySuffix = store.isModified ? " •" : ""
+        return "\(store.displayName) — \(kind.title)\(dirtySuffix)"
+    }
+
+    var body: some View {
+        content()
+            .navigationTitle(windowTitle)
+            .background(WindowObserverView(storeId: store.id, kind: kind))
+            .onAppear {
+                AppCoordinator.shared.registerOpenWindow { k, target in
+                    openWindow(id: k.rawValue, value: target)
+                }
+            }
+            .alert("Erreur", isPresented: Binding(
+                get: { !SnapshotRunner.isEnabled && store.lastError != nil },
+                set: { if !$0 { store.lastError = nil } }
+            )) {
+                Button("OK", role: .cancel) {
+                    store.lastError = nil
+                }
+            } message: {
+                Text(store.lastError ?? "")
+            }
+    }
+}
+
+/// Tracks when the enclosing NSWindow becomes main/key to update StoreRegistry.shared.activeStoreId,
+/// and registers the NSWindow for close/snapshot operations without auto-closing the store.
+private struct WindowObserverView: NSViewRepresentable {
+    let storeId: UUID
+    let kind: RoomcraftWindowKind
+
+    func makeNSView(context: Context) -> ObserverNSView {
+        ObserverNSView(storeId: storeId, kind: kind)
+    }
+
+    func updateNSView(_ nsView: ObserverNSView, context: Context) {
+        nsView.update(storeId: storeId, kind: kind)
+    }
+
+    static func dismantleNSView(_ nsView: ObserverNSView, coordinator: ()) {
+        nsView.cleanup()
+    }
+
+    final class ObserverNSView: NSView {
+        private var storeId: UUID
+        private var kind: RoomcraftWindowKind
+        private var tokens: [NSObjectProtocol] = []
+        private weak var observedWindow: NSWindow?
+
+        init(storeId: UUID, kind: RoomcraftWindowKind) {
+            self.storeId = storeId
+            self.kind = kind
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        func update(storeId: UUID, kind: RoomcraftWindowKind) {
+            let changed = self.storeId != storeId || self.kind != kind
+            self.storeId = storeId
+            self.kind = kind
+            if changed, let window = observedWindow {
+                AppCoordinator.shared.registerWindow(window, storeId: storeId, kind: kind)
+            }
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            cleanup()
+            guard let window else { return }
+            observedWindow = window
+
+            AppCoordinator.shared.registerWindow(window, storeId: storeId, kind: kind)
+            if window.isMainWindow || window.isKeyWindow {
+                StoreRegistry.shared.activeStoreId = storeId
+            }
+
+            let center = NotificationCenter.default
+            tokens.append(center.addObserver(
+                forName: NSWindow.didBecomeMainNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    StoreRegistry.shared.activeStoreId = self.storeId
+                }
+            })
+
+            tokens.append(center.addObserver(
+                forName: NSWindow.didBecomeKeyNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    StoreRegistry.shared.activeStoreId = self.storeId
+                }
+            })
+
+            tokens.append(center.addObserver(
+                forName: NSWindow.willCloseNotification,
+                object: window,
+                queue: .main
+            ) { [weak window] _ in
+                Task { @MainActor in
+                    guard let window else { return }
+                    AppCoordinator.shared.unregisterWindow(window)
+                }
+            })
+        }
+
+        func cleanup() {
+            for token in tokens {
+                NotificationCenter.default.removeObserver(token)
+            }
+            tokens.removeAll()
+            if let old = observedWindow {
+                AppCoordinator.shared.unregisterWindow(old)
+                observedWindow = nil
+            }
+        }
+    }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        SnapshotRunner.shared.armWatchdogIfNeeded()
+        if !SnapshotRunner.isEnabled {
+            MCPServerController.shared.startIfConfigured()
+        }
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        let sh3dURLs = urls.filter { $0.pathExtension.lowercased() == "sh3d" }
+        let toOpen = sh3dURLs.isEmpty ? urls : sh3dURLs
+        for url in toOpen {
+            AppCoordinator.shared.openPlanSafely(url: url, kind: .plan)
+        }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if SnapshotRunner.isEnabled {
+            return .terminateNow
+        }
+
+        let modifiedStores = StoreRegistry.shared.stores.values.filter { $0.isModified }
+        guard !modifiedStores.isEmpty else {
+            return .terminateNow
+        }
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        if modifiedStores.count == 1, let doc = modifiedStores.first {
+            alert.messageText = "Voulez-vous enregistrer les modifications apportées à « \(doc.displayName) » ?"
+        } else {
+            alert.messageText = "\(modifiedStores.count) documents contiennent des modifications non enregistrées. Voulez-vous les enregistrer ?"
+        }
+        alert.informativeText = "Vos modifications seront perdues si vous ne les enregistrez pas."
+        alert.addButton(withTitle: "Enregistrer")
+        alert.addButton(withTitle: "Ne pas enregistrer")
+        alert.addButton(withTitle: "Annuler")
+
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            Task { @MainActor in
+                for store in modifiedStores {
+                    let saved = await AppCoordinator.shared.saveStore(store)
+                    if !saved {
+                        NSApp.reply(toApplicationShouldTerminate: false)
+                        return
+                    }
+                }
+                NSApp.reply(toApplicationShouldTerminate: true)
+            }
+            return .terminateLater
+
+        case .alertSecondButtonReturn:
+            return .terminateNow
+
+        default:
+            return .terminateCancel
         }
     }
 }
