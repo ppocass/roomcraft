@@ -10,7 +10,7 @@ SH3D_TGZ_URL="https://sourceforge.net/projects/sweethome3d/files/SweetHome3D/Swe
 SH3D_TGZ_PATH="${CACHE_DIR}/SweetHome3D-${SH3D_VERSION}-linux-x64.tgz"
 SH3D_LIB_DIR="${CACHE_DIR}/SweetHome3D-${SH3D_VERSION}/lib"
 SH3D_JAR="${SH3D_LIB_DIR}/SweetHome3D.jar"
-CLASSES_DIR="${CACHE_DIR}/classes"
+CLASSES_DIR="${CACHE_DIR}/classes-$(printf %s "$REPO_ROOT" | md5sum | cut -c1-8)"
 ORACLE_SRC="${REPO_ROOT}/tools/sh3d-oracle/src/Oracle.java"
 ORACLE_CLASS="${CLASSES_DIR}/Oracle.class"
 
