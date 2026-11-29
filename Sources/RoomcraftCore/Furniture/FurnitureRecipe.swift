@@ -42,11 +42,15 @@ public struct FurnitureRecipe: Codable, Equatable, Sendable {
     }
 
     /// Bounding box of all parts (local frame). Throws FurnitureError.empty if there are no parts.
-    public func bounds() throws -> (min: Vec3, max: Vec3) { fatalError("TODO: bounds") }
+    public func bounds() throws -> (min: Vec3, max: Vec3) {
+        try computeBounds()
+    }
 
     /// OBJ (one group per part named by part id, one material per part "m_<part id>") + MTL with Kd from color,
     /// translated so bounds.min is the origin. Faces CCW from outside, normals per face.
-    public func bake(mtlFileName: String) throws -> (obj: String, mtl: String) { fatalError("TODO: bake") }
+    public func bake(mtlFileName: String) throws -> (obj: String, mtl: String) {
+        try bakeModel(mtlFileName: mtlFileName)
+    }
 }
 
 public enum FurnitureError: Error, Equatable {
@@ -63,12 +67,16 @@ public enum FurnitureTemplates {
     /// Part ids: "left-side", "right-side", "bottom", "top", "back", "shelf-1"..., "door-1"..., "handle-1"...
     public static func cabinet(name: String, width: Double, height: Double, depth: Double, thickness: Double = 1.8,
                                shelves: Int = 2, doors: Int = 2, body: PartMaterial, facade: PartMaterial,
-                               handle: PartMaterial) throws -> FurnitureRecipe { fatalError("TODO: cabinet") }
+                               handle: PartMaterial) throws -> FurnitureRecipe {
+        try buildCabinet(name: name, width: width, height: height, depth: depth, thickness: thickness,
+                         shelves: shelves, doors: doors, body: body, facade: facade, handle: handle)
+    }
 
     /// Table: top + 4 legs (square, `legSize`), legs inset by `legInset`.
     public static func table(name: String, width: Double, height: Double, depth: Double, topThickness: Double = 3,
                              legSize: Double = 5, legInset: Double = 3, top: PartMaterial, legs: PartMaterial) throws -> FurnitureRecipe {
-        fatalError("TODO: table")
+        try buildTable(name: name, width: width, height: height, depth: depth, topThickness: topThickness,
+                       legSize: legSize, legInset: legInset, top: top, legs: legs)
     }
 }
 
@@ -82,16 +90,16 @@ public enum FurnitureBaking {
     /// lines if any, else at the end), on `level` if given, and records the recipe in app-meta. Returns the new id.
     public static func place(_ recipe: FurnitureRecipe, in document: inout Sh3dDocument, x: Double, y: Double,
                              angleDegrees: Double = 0, elevation: Double = 0, level: String? = nil) throws -> String {
-        fatalError("TODO: place")
+        try placeImpl(recipe, in: &document, x: x, y: y, angleDegrees: angleDegrees, elevation: elevation, level: level)
     }
 
     /// Replaces the recipe of an existing custom piece: new bundle, old bundle entries removed, width/depth/height
     /// updated, x/y/angle/elevation/other attributes kept.
     public static func update(pieceId: String, recipe: FurnitureRecipe, in document: inout Sh3dDocument) throws {
-        fatalError("TODO: update")
+        try updateImpl(pieceId: pieceId, recipe: recipe, in: &document)
     }
 
     public static func recipe(pieceId: String, in document: Sh3dDocument) throws -> FurnitureRecipe? {
-        fatalError("TODO: recipe")
+        try recipeImpl(pieceId: pieceId, in: document)
     }
 }
