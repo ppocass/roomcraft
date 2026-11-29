@@ -10,6 +10,8 @@ import SwiftUI
 final class WalkHUDState: ObservableObject {
     @Published var promptText: String?
     @Published var isMouseCaptured: Bool = false
+    @Published var isFlying: Bool = false
+    @Published var isSprinting: Bool = false
 }
 
 /// Key codes independent of AZERTY/QWERTY keyboard layout.
@@ -23,16 +25,22 @@ enum WalkKeyCode {
     static let escape: UInt16 = 53   // Escape
 }
 
-/// Shared first-person input handler (ZQSD, Space, Shift, E, mouse capture, trackpad 2-finger look).
+/// Shared first-person input handler (ZQSD, Space, Shift, Control, E, mouse capture, trackpad 2-finger look).
 @MainActor
 final class WalkInputHandler {
     var onKeysChanged: (@MainActor (Set<UInt16>, Bool) -> Void)?
+    var onMotionInputChanged: (@MainActor (Set<UInt16>, Bool, Bool, Bool) -> Void)?
+    var onToggleFly: (@MainActor () -> Void)?
     var onMouseDelta: (@MainActor (CGFloat, CGFloat) -> Void)?
     var onInteract: (@MainActor () -> Void)?
     var onCaptureChanged: (@MainActor (Bool) -> Void)?
 
     private var pressedKeys: Set<UInt16> = []
-    private var isRunning: Bool = false
+    private var isShiftHeld: Bool = false
+    private var isControlHeld: Bool = false
+    private var doubleTapSprintActive: Bool = false
+    private var lastForwardTapTime: TimeInterval?
+    private var lastJumpTapTime: TimeInterval?
     private(set) var isMouseCaptured: Bool = false
     private var trackingArea: NSTrackingArea?
     private var resignObserver: NSObjectProtocol?
@@ -100,6 +108,9 @@ final class WalkInputHandler {
 
     @discardableResult
     func handleKeyDown(_ event: NSEvent) -> Bool {
+        isShiftHeld = event.modifierFlags.contains(.shift)
+        isControlHeld = event.modifierFlags.contains(.control)
+
         let code = event.keyCode
         if code == WalkKeyCode.escape {
             releaseMouseCapture()
@@ -113,9 +124,32 @@ final class WalkInputHandler {
         }
         switch code {
         case WalkKeyCode.left, WalkKeyCode.backward, WalkKeyCode.right, WalkKeyCode.forward, WalkKeyCode.jump:
-            if !event.isARepeat {
+            if !event.isARepeat && !pressedKeys.contains(code) {
+                let now = event.timestamp > 0 ? event.timestamp : CACurrentMediaTime()
+                let doubleTapWindow = max(0.05, AppPreferences.shared.doubleTapMilliseconds / 1000.0)
+
+                if code == WalkKeyCode.forward {
+                    if let prev = lastForwardTapTime, (now - prev) <= doubleTapWindow {
+                        doubleTapSprintActive = true
+                        lastForwardTapTime = nil
+                    } else {
+                        lastForwardTapTime = now
+                    }
+                } else if code == WalkKeyCode.jump {
+                    if AppPreferences.shared.flyEnabled {
+                        if let prev = lastJumpTapTime, (now - prev) <= doubleTapWindow {
+                            lastJumpTapTime = nil
+                            onToggleFly?()
+                        } else {
+                            lastJumpTapTime = now
+                        }
+                    } else {
+                        lastJumpTapTime = nil
+                    }
+                }
+
                 pressedKeys.insert(code)
-                onKeysChanged?(pressedKeys, isRunning)
+                notifyInputChanged()
             }
             return true
         default:
@@ -124,14 +158,25 @@ final class WalkInputHandler {
     }
 
     func handleKeyUp(_ event: NSEvent) {
-        if pressedKeys.remove(event.keyCode) != nil {
-            onKeysChanged?(pressedKeys, isRunning)
+        isShiftHeld = event.modifierFlags.contains(.shift)
+        isControlHeld = event.modifierFlags.contains(.control)
+        let code = event.keyCode
+        if pressedKeys.remove(code) != nil {
+            if code == WalkKeyCode.forward {
+                doubleTapSprintActive = false
+            }
+            notifyInputChanged()
         }
     }
 
     func handleFlagsChanged(_ event: NSEvent) {
-        isRunning = event.modifierFlags.contains(.shift)
-        onKeysChanged?(pressedKeys, isRunning)
+        let nextShift = event.modifierFlags.contains(.shift)
+        let nextControl = event.modifierFlags.contains(.control)
+        if nextShift != isShiftHeld || nextControl != isControlHeld {
+            isShiftHeld = nextShift
+            isControlHeld = nextControl
+            notifyInputChanged()
+        }
     }
 
     func captureMouse() {
@@ -152,8 +197,20 @@ final class WalkInputHandler {
 
     func clearMovementKeys() {
         pressedKeys.removeAll()
-        isRunning = false
-        onKeysChanged?(pressedKeys, false)
+        isShiftHeld = false
+        isControlHeld = false
+        doubleTapSprintActive = false
+        lastForwardTapTime = nil
+        lastJumpTapTime = nil
+        notifyInputChanged()
+    }
+
+    private func notifyInputChanged() {
+        let wantsSprint = pressedKeys.contains(WalkKeyCode.forward)
+            && !pressedKeys.contains(WalkKeyCode.backward)
+            && (isShiftHeld || doubleTapSprintActive)
+        onKeysChanged?(pressedKeys, wantsSprint)
+        onMotionInputChanged?(pressedKeys, isShiftHeld, isControlHeld, doubleTapSprintActive)
     }
 }
 
@@ -178,17 +235,41 @@ final class WalkController {
     func syncPreferences(_ prefs: AppPreferences = .shared) {
         simulation.setPreferences(
             walkSpeed: prefs.walkSpeed,
+            walkSprintMultiplier: prefs.walkSprintMultiplier,
+            flyEnabled: prefs.flyEnabled,
+            flySpeed: prefs.flySpeed,
+            stepHeight: prefs.stepHeight,
+            jumpHeight: prefs.jumpHeight,
             mouseLookSensitivity: prefs.mouseLookSensitivity,
             invertMouseLookY: prefs.invertMouseLookY
         )
     }
 
     func bind(to input: WalkInputHandler) {
-        input.onKeysChanged = { [weak self] keys, running in
-            self?.simulation.setKeys(keys, isRunning: running)
+        input.onMotionInputChanged = { [weak self] keys, shiftHeld, controlHeld, doubleTapSprint in
+            guard let self else { return }
+            self.syncPreferences()
+            self.simulation.setInputState(
+                keys: keys,
+                isShiftHeld: shiftHeld,
+                isControlHeld: controlHeld,
+                doubleTapSprint: doubleTapSprint
+            )
+        }
+        input.onToggleFly = { [weak self] in
+            guard let self else { return }
+            self.syncPreferences()
+            self.simulation.toggleFlying()
         }
         input.onMouseDelta = { [weak self] dx, dy in
-            self?.simulation.applyMouseDelta(dx: Double(dx), dy: Double(dy))
+            guard let self else { return }
+            let prefs = AppPreferences.shared
+            self.simulation.applyMouseDelta(
+                dx: Double(dx),
+                dy: Double(dy),
+                sensitivity: prefs.mouseLookSensitivity,
+                invertY: prefs.invertMouseLookY
+            )
         }
         input.onInteract = { [weak self] in
             self?.interactWithAimedElement()
@@ -199,11 +280,20 @@ final class WalkController {
     }
 
     func makeRenderDelegate() -> WalkRenderDelegate {
-        let delegate = WalkRenderDelegate(simulation: simulation) { [weak self] aimedId in
-            Task { @MainActor in
-                self?.updateAimedElement(aimedId)
+        let delegate = WalkRenderDelegate(
+            simulation: simulation,
+            onAimChanged: { [weak self] aimedId in
+                Task { @MainActor in
+                    self?.updateAimedElement(aimedId)
+                }
+            },
+            onMotionStateChanged: { [weak self] flying, sprinting in
+                Task { @MainActor in
+                    self?.hudState.isFlying = flying
+                    self?.hudState.isSprinting = sprinting
+                }
             }
-        }
+        )
         self.renderDelegate = delegate
         return delegate
     }
@@ -224,6 +314,10 @@ final class WalkController {
 
         simulation.updateWorld(world, resetSpawn: resetSpawn)
         simulation.setOpenDoors(openDoorIds)
+        if resetSpawn {
+            hudState.isFlying = false
+            hudState.isSprinting = false
+        }
         refreshPrompt()
     }
 
@@ -304,12 +398,20 @@ final class WalkController {
 final class WalkRenderDelegate: NSObject, SCNSceneRendererDelegate, @unchecked Sendable {
     private let simulation: WalkSimulation
     private let onAimChanged: @Sendable (String?) -> Void
+    private let onMotionStateChanged: (@Sendable (Bool, Bool) -> Void)?
     private let lock = NSLock()
     private var lastReportedAimId: String?
+    private var lastReportedFlying: Bool = false
+    private var lastReportedSprinting: Bool = false
 
-    init(simulation: WalkSimulation, onAimChanged: @escaping @Sendable (String?) -> Void) {
+    init(
+        simulation: WalkSimulation,
+        onAimChanged: @escaping @Sendable (String?) -> Void,
+        onMotionStateChanged: (@Sendable (Bool, Bool) -> Void)? = nil
+    ) {
         self.simulation = simulation
         self.onAimChanged = onAimChanged
+        self.onMotionStateChanged = onMotionStateChanged
     }
 
     func renderer(_ renderer: any SCNSceneRenderer, updateAtTime time: TimeInterval) {
@@ -317,6 +419,12 @@ final class WalkRenderDelegate: NSObject, SCNSceneRendererDelegate, @unchecked S
 
         if let cameraNode = renderer.pointOfView {
             cameraNode.eulerAngles = SCNVector3(CGFloat(frame.pitch), 0, 0)
+            if let camera = cameraNode.camera {
+                let targetFov = CGFloat(frame.fieldOfView)
+                if abs(camera.fieldOfView - targetFov) > 0.01 {
+                    camera.fieldOfView = targetFov
+                }
+            }
             if let yawNode = cameraNode.parent {
                 yawNode.position = SCNVector3(frame.eyePosition.x, frame.eyePosition.y, frame.eyePosition.z)
                 yawNode.eulerAngles = SCNVector3(0, CGFloat(frame.yaw), 0)
@@ -335,14 +443,22 @@ final class WalkRenderDelegate: NSObject, SCNSceneRendererDelegate, @unchecked S
         }
 
         lock.lock()
-        let changed = (hitId != lastReportedAimId)
-        if changed {
+        let aimChanged = (hitId != lastReportedAimId)
+        if aimChanged {
             lastReportedAimId = hitId
+        }
+        let motionChanged = (frame.isFlying != lastReportedFlying) || (frame.isSprinting != lastReportedSprinting)
+        if motionChanged {
+            lastReportedFlying = frame.isFlying
+            lastReportedSprinting = frame.isSprinting
         }
         lock.unlock()
 
-        if changed {
+        if aimChanged {
             onAimChanged(hitId)
+        }
+        if motionChanged {
+            onMotionStateChanged?(frame.isFlying, frame.isSprinting)
         }
     }
 }
@@ -374,8 +490,23 @@ struct WalkHUDOverlay: View {
             }
 
             VStack {
+                if hudState.isFlying || hudState.isSprinting {
+                    HStack(spacing: 6) {
+                        if hudState.isFlying {
+                            statusBadge("Vol")
+                        }
+                        if hudState.isSprinting {
+                            statusBadge("Sprint")
+                        }
+                        Spacer()
+                    }
+                    .padding(.top, 14)
+                    .padding(.horizontal, 14)
+                }
+
                 Spacer()
-                Text("ZQSD : se déplacer · Espace : sauter · Maj : courir · E : interagir · Clic : capturer la souris · Échap : libérer")
+
+                Text("ZQSD : se déplacer · Z Z ou Maj : sprinter · Espace Espace : voler · Espace / Ctrl : monter / descendre · E : interagir · Échap : libérer la souris")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(.white)
                     .padding(.horizontal, 14)
@@ -385,6 +516,15 @@ struct WalkHUDOverlay: View {
             }
         }
         .allowsHitTesting(false)
+    }
+
+    private func statusBadge(_ label: String) -> some View {
+        Text(label)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundColor(.white.opacity(0.92))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(Color.black.opacity(0.5), in: Capsule())
     }
 }
 #endif
