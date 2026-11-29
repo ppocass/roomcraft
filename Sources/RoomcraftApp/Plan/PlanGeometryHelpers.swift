@@ -36,6 +36,16 @@ struct PlanViewport: Equatable, Sendable {
         )
     }
 
+    mutating func zoomTo(scale targetScale: Double, around screenAnchor: CGPoint) {
+        let clamped = min(Self.maxScale, max(Self.minScale, targetScale))
+        let worldAnchor = worldPoint(for: screenAnchor)
+        scale = clamped
+        offset = CGPoint(
+            x: screenAnchor.x - worldAnchor.x * clamped,
+            y: screenAnchor.y - worldAnchor.y * clamped
+        )
+    }
+
     mutating func pan(by delta: CGSize) {
         offset.x += delta.width
         offset.y += delta.height
@@ -136,6 +146,37 @@ struct LevelSceneData: Sendable {
     var pieces: [HomePiece]
     var labels: [HomeLabel]
     var dimensionLines: [HomeDimensionLine]
+
+    var wallInputs: [WallGeometryInput] {
+        walls.map {
+            WallGeometryInput(
+                id: $0.id,
+                start: $0.start,
+                end: $0.end,
+                thickness: $0.thickness,
+                arcExtent: $0.arcExtent,
+                wallAtStart: $0.wallAtStart,
+                wallAtEnd: $0.wallAtEnd
+            )
+        }
+    }
+
+    func effectiveWallOutlines(overrides: [String: WallEndpointOverride]) -> [String: [PlanPoint]] {
+        guard !overrides.isEmpty else { return wallOutlines }
+        let inputs = walls.map { wall -> WallGeometryInput in
+            let ov = overrides[wall.id]
+            return WallGeometryInput(
+                id: wall.id,
+                start: ov?.start ?? wall.start,
+                end: ov?.end ?? wall.end,
+                thickness: wall.thickness,
+                arcExtent: wall.arcExtent,
+                wallAtStart: wall.wallAtStart,
+                wallAtEnd: wall.wallAtEnd
+            )
+        }
+        return WallGeometry.outlines(inputs)
+    }
 
     static func build(from snapshot: HomeSnapshot, selectedLevelId: String?) -> LevelSceneData {
         let sortedLevels = snapshot.levels.sorted {
@@ -253,6 +294,23 @@ enum PlanGeometryMath {
         }
     }
 
+    /// World positions of the 4 SH3D handles:
+    /// topLeft = rotate, topRight = elevation, bottomLeft = height, bottomRight = resize (width/depth).
+    static func pieceHandlePositions(_ piece: HomePiece) -> (
+        rotate: PlanPoint,
+        elevation: PlanPoint,
+        height: PlanPoint,
+        resize: PlanPoint
+    ) {
+        let corners = pieceCorners(piece)
+        return (
+            rotate: corners[0],
+            elevation: corners[1],
+            height: corners[3],
+            resize: corners[2]
+        )
+    }
+
     static func pieceContains(_ piece: HomePiece, point: PlanPoint, tolerance: Double = 0) -> Bool {
         let dx = point.x - piece.x
         let dy = point.y - piece.y
@@ -263,22 +321,76 @@ enum PlanGeometryMath {
         return abs(lx) <= piece.width / 2.0 + tolerance && abs(ly) <= piece.depth / 2.0 + tolerance
     }
 
-    /// Hit-tests in priority order: furniture > doorOrWindow > wall > room.
+    static func distanceToSegment(point: PlanPoint, a: PlanPoint, b: PlanPoint) -> Double {
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let lenSq = dx * dx + dy * dy
+        guard lenSq > 1e-12 else { return hypot(point.x - a.x, point.y - a.y) }
+        let t = max(0.0, min(1.0, ((point.x - a.x) * dx + (point.y - a.y) * dy) / lenSq))
+        let px = a.x + t * dx
+        let py = a.y + t * dy
+        return hypot(point.x - px, point.y - py)
+    }
+
+    static func hitTestHandle(
+        screenPoint: CGPoint,
+        selection: Set<String>,
+        scene: LevelSceneData,
+        viewport: PlanViewport,
+        pieceOverrides: [String: PieceOverride]
+    ) -> PlanHandleKind? {
+        guard selection.count == 1, let id = selection.first else { return nil }
+        let hitRadius: Double = 9.0
+
+        if let rawPiece = scene.pieces.first(where: { $0.id == id }) {
+            let piece = pieceOverrides[id]?.applied(to: rawPiece) ?? rawPiece
+            let handles = pieceHandlePositions(piece)
+            let candidates: [(PlanHandleKind, PlanPoint)] = [
+                (.pieceRotate(pieceId: id), handles.rotate),
+                (.pieceElevation(pieceId: id), handles.elevation),
+                (.pieceHeight(pieceId: id), handles.height),
+                (.pieceResize(pieceId: id), handles.resize),
+            ]
+            for (kind, worldPos) in candidates {
+                let sp = viewport.screenPoint(for: worldPos)
+                if hypot(screenPoint.x - sp.x, screenPoint.y - sp.y) <= hitRadius {
+                    return kind
+                }
+            }
+        } else if let wall = scene.walls.first(where: { $0.id == id }) {
+            let s = viewport.screenPoint(for: wall.start)
+            if hypot(screenPoint.x - s.x, screenPoint.y - s.y) <= hitRadius {
+                return .wallStart(wallId: id)
+            }
+            let e = viewport.screenPoint(for: wall.end)
+            if hypot(screenPoint.x - e.x, screenPoint.y - e.y) <= hitRadius {
+                return .wallEnd(wallId: id)
+            }
+        } else if let room = scene.rooms.first(where: { $0.id == id }) {
+            for (idx, pt) in room.points.enumerated() {
+                let sp = viewport.screenPoint(for: pt)
+                if hypot(screenPoint.x - sp.x, screenPoint.y - sp.y) <= hitRadius {
+                    return .roomVertex(roomId: id, index: idx)
+                }
+            }
+        }
+
+        return nil
+    }
+
+    /// Hit-tests in priority order: furniture > doorOrWindow > label > dimensionLine > wall > room.
     static func hitTest(
         worldPoint: PlanPoint,
         scene: LevelSceneData,
         scale: Double,
-        pieceOverrides: [String: PlanPoint] = [:]
+        pieceOverrides: [String: PieceOverride] = [:]
     ) -> String? {
-        let pieceTolerance = max(0.0, 2.0 / max(scale, 0.05))
+        let safeScale = max(scale, 0.05)
+        let pieceTolerance = max(0.0, 2.0 / safeScale)
 
         // 1. Furniture (non-doorOrWindow pieces)
         for piece in scene.pieces.reversed() where piece.kind != .doorOrWindow {
-            var adjusted = piece
-            if let pos = pieceOverrides[piece.id] {
-                adjusted.x = pos.x
-                adjusted.y = pos.y
-            }
+            let adjusted = pieceOverrides[piece.id]?.applied(to: piece) ?? piece
             if pieceContains(adjusted, point: worldPoint, tolerance: pieceTolerance) {
                 return piece.id
             }
@@ -286,17 +398,38 @@ enum PlanGeometryMath {
 
         // 2. Doors and windows
         for piece in scene.pieces.reversed() where piece.kind == .doorOrWindow {
-            var adjusted = piece
-            if let pos = pieceOverrides[piece.id] {
-                adjusted.x = pos.x
-                adjusted.y = pos.y
-            }
+            let adjusted = pieceOverrides[piece.id]?.applied(to: piece) ?? piece
             if pieceContains(adjusted, point: worldPoint, tolerance: pieceTolerance) {
                 return piece.id
             }
         }
 
-        // 3. Walls
+        // 3. Labels
+        for label in scene.labels.reversed() {
+            let halfW = max(24.0, Double(max(label.text.count, 3)) * 3.6) / safeScale
+            let halfH = 11.0 / safeScale
+            if abs(worldPoint.x - label.x) <= halfW && abs(worldPoint.y - label.y) <= halfH {
+                return label.id
+            }
+        }
+
+        // 4. Dimension lines
+        let dimTolerance = 7.0 / safeScale
+        for dim in scene.dimensionLines.reversed() {
+            let dx = dim.end.x - dim.start.x
+            let dy = dim.end.y - dim.start.y
+            let length = hypot(dx, dy)
+            guard length > 1e-6 else { continue }
+            let nx = -dy / length
+            let ny = dx / length
+            let p1 = PlanPoint(x: dim.start.x + dim.offset * nx, y: dim.start.y + dim.offset * ny)
+            let p2 = PlanPoint(x: dim.end.x + dim.offset * nx, y: dim.end.y + dim.offset * ny)
+            if distanceToSegment(point: worldPoint, a: p1, b: p2) <= dimTolerance {
+                return dim.id
+            }
+        }
+
+        // 5. Walls
         for wall in scene.walls.reversed() {
             if let outline = scene.wallOutlines[wall.id], outline.count >= 3,
                Polygon2D.contains(outline, worldPoint) {
@@ -304,7 +437,7 @@ enum PlanGeometryMath {
             }
         }
 
-        // 4. Rooms
+        // 6. Rooms
         for room in scene.rooms.reversed() {
             if room.points.count >= 3, Polygon2D.contains(room.points, worldPoint) {
                 return room.id
@@ -406,11 +539,25 @@ enum PlanFormatters {
         return String(format: "%.2f", m2).replacingOccurrences(of: ".", with: ",") + " m²"
     }
 
-    static func cm(_ value: Double, decimalsIfNeeded: Bool = false) -> String {
-        if !decimalsIfNeeded || abs(value - value.rounded()) < 0.05 {
-            return "\(Int(value.rounded())) cm"
+    static func length(_ cm: Double, unit: LengthUnit) -> String {
+        let f = NumberFormatter()
+        f.locale = Locale(identifier: "fr_FR")
+        switch unit {
+        case .mm:
+            f.maximumFractionDigits = 0
+            return (f.string(from: NSNumber(value: cm * 10)) ?? "") + " mm"
+        case .cm:
+            f.maximumFractionDigits = 1
+            return (f.string(from: NSNumber(value: cm)) ?? "") + " cm"
+        case .m:
+            f.maximumFractionDigits = 3
+            return (f.string(from: NSNumber(value: cm / 100)) ?? "") + " m"
         }
-        return String(format: "%.1f", value).replacingOccurrences(of: ".", with: ",") + " cm"
+    }
+
+    @MainActor
+    static func cm(_ value: Double, decimalsIfNeeded: Bool = false) -> String {
+        AppPreferences.shared.format(value)
     }
 
     static func numberField(_ value: Double) -> String {
@@ -442,6 +589,18 @@ enum PlanFormatters {
         let g = UInt32(max(0, min(255, (nsColor.greenComponent * 255.0).rounded())))
         let b = UInt32(max(0, min(255, (nsColor.blueComponent * 255.0).rounded())))
         return 0xFF000000 | (r << 16) | (g << 8) | b
+    }
+
+    static func argb(fromHex hex: String) -> UInt32? {
+        var cleaned = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("#") { cleaned.removeFirst() }
+        if cleaned.count == 6, let rgb = UInt32(cleaned, radix: 16) {
+            return 0xFF000000 | rgb
+        }
+        if cleaned.count == 8, let argb = UInt32(cleaned, radix: 16) {
+            return argb
+        }
+        return nil
     }
 }
 #endif

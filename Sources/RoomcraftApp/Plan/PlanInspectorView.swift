@@ -4,6 +4,7 @@ import RoomcraftCore
 
 struct PlanInspectorView: View {
     @ObservedObject var store: HomeStore
+    @ObservedObject private var prefs = AppPreferences.shared
 
     var body: some View {
         ScrollView {
@@ -166,9 +167,7 @@ private struct PieceInspectorSection: View {
                     return
                 }
                 store.apply("Modifier élévation \(pieceLabel)") { doc in
-                    try doc.updateElement(id: piece.id) { el in
-                        el.setAttribute("elevation", sh3dNumber(val))
-                    }
+                    try doc.setPieceElevation(id: piece.id, elevation: val)
                 }
             }
 
