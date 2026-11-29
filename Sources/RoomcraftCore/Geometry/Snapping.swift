@@ -29,7 +29,7 @@ public struct PieceFootprint: Equatable, Sendable {
         self.isDoorOrWindow = isDoorOrWindow
     }
     /// 4 corners: back-left, back-right, front-right, front-left.
-    public var corners: [PlanPoint] { fatalError("TODO: corners") }
+    public var corners: [PlanPoint] { cornersImpl() }
 }
 
 public enum SnapGuideKind: String, Sendable, Codable { case alignment, wall, length, angle }
@@ -63,14 +63,16 @@ public struct WallEndSnap: Equatable, Sendable {
 
 public enum PlanSnapping {
     /// Grid step for the zoom: the smallest of 1, 2, 5, 10, 20, 50, 100 cm that is >= 4 px on screen.
-    public static func gridStep(pixelsPerCm: Double) -> Double { fatalError("TODO: gridStep") }
+    public static func gridStep(pixelsPerCm: Double) -> Double { gridStepImpl(pixelsPerCm: pixelsPerCm) }
 
     /// Rounds to gridStep (enabled) else returns value.
-    public static func snapLength(_ cm: Double, settings: SnapSettings) -> Double { fatalError("TODO: snapLength") }
+    public static func snapLength(_ cm: Double, settings: SnapSettings) -> Double {
+        snapLengthImpl(cm, settings: settings)
+    }
 
     /// Nearest multiple of angleStepDegrees, or of a wall angle (mod 90 deg) if closer than half a step.
     public static func snapAngle(_ radians: Double, wallAngles: [Double], settings: SnapSettings) -> Double {
-        fatalError("TODO: snapAngle")
+        snapAngleImpl(radians, wallAngles: wallAngles, settings: settings)
     }
 
     /// Order of rules (first that applies wins for position; guides accumulate):
@@ -86,7 +88,7 @@ public enum PlanSnapping {
     /// 4. Otherwise: center rounded with snapLength on x and y.
     public static func snapPiece(_ moving: PieceFootprint, proposedCenter: PlanPoint, walls: [WallGeometryInput],
                                  others: [PieceFootprint], settings: SnapSettings) -> PieceSnap {
-        fatalError("TODO: snapPiece")
+        snapPieceImpl(moving, proposedCenter: proposedCenter, walls: walls, others: others, settings: settings)
     }
 
     /// Wall tool: from `start` to the mouse. 1. If within threshold of an existing wall's start/end point, snap to it
@@ -94,12 +96,12 @@ public enum PlanSnapping {
     /// snapLength. Guides: .length (label "<length> cm") and .angle (label "<angle> deg").
     public static func snapWallEnd(start: PlanPoint, proposedEnd: PlanPoint, walls: [WallGeometryInput],
                                    settings: SnapSettings) -> WallEndSnap {
-        fatalError("TODO: snapWallEnd")
+        snapWallEndImpl(start: start, proposedEnd: proposedEnd, walls: walls, settings: settings)
     }
 
     /// Free point (room corners, dimension ends): wall start/end points or wall outline corners within threshold,
     /// else snapLength on x and y.
     public static func snapPoint(_ p: PlanPoint, walls: [WallGeometryInput], settings: SnapSettings) -> PlanPoint {
-        fatalError("TODO: snapPoint")
+        snapPointImpl(p, walls: walls, settings: settings)
     }
 }
