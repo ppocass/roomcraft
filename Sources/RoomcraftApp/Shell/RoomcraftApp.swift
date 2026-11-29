@@ -52,6 +52,9 @@ struct RoomcraftApp: App {
         .commands {
             RoomcraftCommands(coordinator: coordinator)
         }
+        Settings {
+            PreferencesView()
+        }
     }
 }
 
