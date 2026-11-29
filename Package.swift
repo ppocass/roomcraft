@@ -8,12 +8,16 @@ var products: [Product] = [
 var targets: [Target] = [
     .target(
         name: "RoomcraftCore",
+        dependencies: [
+            .product(name: "ZIPFoundation", package: "ZIPFoundation"),
+        ],
         path: "Sources/RoomcraftCore"
     ),
     .testTarget(
         name: "RoomcraftCoreTests",
         dependencies: ["RoomcraftCore"],
-        path: "Tests/RoomcraftCoreTests"
+        path: "Tests/RoomcraftCoreTests",
+        resources: [.copy("Fixtures")]
     ),
 ]
 
@@ -34,5 +38,8 @@ let package = Package(
         .macOS(.v14),
     ],
     products: products,
+    dependencies: [
+        .package(url: "https://github.com/weichsel/ZIPFoundation.git", from: "0.9.19"),
+    ],
     targets: targets
 )
