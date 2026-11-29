@@ -7,6 +7,7 @@ APP_DIR="dist/Roomcraft.app"
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/RoomcraftApp"
+cp assets/icon/AppIcon.icns "$APP_DIR/Contents/Resources/AppIcon.icns"
 
 cat > "$APP_DIR/Contents/Info.plist" << 'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -17,6 +18,8 @@ cat > "$APP_DIR/Contents/Info.plist" << 'PLIST'
     <string>RoomcraftApp</string>
     <key>CFBundleIdentifier</key>
     <string>com.ppocass.roomcraft</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleName</key>
     <string>Roomcraft</string>
     <key>CFBundlePackageType</key>

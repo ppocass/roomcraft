@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.3" y2="1"><stop offset="0" stop-color="#F7B96E"/><stop offset="1" stop-color="#D45B37"/></linearGradient>
+    <linearGradient id="house" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFFDF8"/><stop offset="1" stop-color="#F4E4CF"/></linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#FFE7A3" stop-opacity="0.9"/><stop offset="1" stop-color="#FFE7A3" stop-opacity="0"/></radialGradient>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="22"/></filter>
+    <filter id="b6" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="6"/></filter>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <g transform="translate(0 26)" opacity="0.28" filter="url(#soft)" fill="#7A2A14">
+    <path d="M512 262 L776 492 L736 492 L736 772 L288 772 L288 492 L248 492 Z" stroke="#7A2A14" stroke-width="40" stroke-linejoin="round"/>
+  </g>
+  <rect x="626" y="318" width="64" height="130" rx="10" fill="url(#house)"/>
+  <path d="M512 262 L776 492 L736 492 L736 772 L288 772 L288 492 L248 492 Z" fill="url(#house)" stroke="#FFFBF4" stroke-width="40" stroke-linejoin="round"/>
+  <path d="M452 772 L452 652 A60 60 0 0 1 572 652 L572 772 Z" fill="#C9542F"/>
+  <circle cx="555" cy="712" r="7" fill="#F7B96E"/>
+  <circle cx="400" cy="590" r="95" fill="url(#glow)"/>
+  <rect x="352" y="542" width="96" height="96" rx="14" fill="#FFD27A"/>
+  <rect x="352" y="542" width="96" height="96" rx="14" fill="#FFFFFF" opacity="0.25" filter="url(#b6)"/>
+  <path d="M400 546 L400 634 M356 590 L444 590" stroke="#F4E4CF" stroke-width="10" stroke-linecap="round"/>
+</svg>
