@@ -83,7 +83,7 @@ private struct DocumentWindowContainer<Content: View>: View {
                 WindowObserverView(
                     storeId: store.id,
                     kind: kind,
-                    isModified: coordinator.isStoreDirty(store),
+                    isModified: store.isModified,
                     representedURL: coordinator.isUntitled(store.id) ? nil : store.url
                 )
             )
@@ -142,6 +142,44 @@ private struct WindowObserverView: NSViewRepresentable {
         private var representedURL: URL?
         private var tokens: [NSObjectProtocol] = []
         private weak var observedWindow: NSWindow?
+        private var closeDelegate: WindowCloseDelegate?
+
+        private final class WindowCloseDelegate: NSObject, NSWindowDelegate {
+            nonisolated(unsafe) weak var previousDelegate: (any NSWindowDelegate)?
+
+            nonisolated override func responds(to aSelector: Selector!) -> Bool {
+                if super.responds(to: aSelector) {
+                    return true
+                }
+                guard Thread.isMainThread, let prev = previousDelegate else { return false }
+                return prev.responds(to: aSelector)
+            }
+
+            nonisolated override func forwardingTarget(for aSelector: Selector!) -> Any? {
+                if Thread.isMainThread, let prev = previousDelegate, prev.responds(to: aSelector) {
+                    return prev
+                }
+                return super.forwardingTarget(for: aSelector)
+            }
+
+            @MainActor
+            func windowShouldClose(_ sender: NSWindow) -> Bool {
+                if let prev = previousDelegate,
+                   prev.responds(to: #selector(NSWindowDelegate.windowShouldClose(_:))),
+                   prev.windowShouldClose?(sender) == false {
+                    return false
+                }
+                return AppCoordinator.shared.shouldCloseWindow(sender)
+            }
+
+            @MainActor
+            func windowWillClose(_ notification: Notification) {
+                if let prev = previousDelegate,
+                   prev.responds(to: #selector(NSWindowDelegate.windowWillClose(_:))) {
+                    prev.windowWillClose?(notification)
+                }
+            }
+        }
 
         init(storeId: UUID, kind: RoomcraftWindowKind, isModified: Bool, representedURL: URL?) {
             self.storeId = storeId
@@ -166,7 +204,21 @@ private struct WindowObserverView: NSViewRepresentable {
                 if changed {
                     AppCoordinator.shared.registerWindow(window, storeId: storeId, kind: kind)
                 }
+                installCloseDelegateIfNeeded(on: window)
                 syncWindowDocumentState(window)
+            }
+        }
+
+        private func installCloseDelegateIfNeeded(on window: NSWindow) {
+            if closeDelegate == nil {
+                closeDelegate = WindowCloseDelegate()
+            }
+            guard let closeDelegate else { return }
+            if window.delegate !== closeDelegate {
+                if let current = window.delegate, current !== closeDelegate {
+                    closeDelegate.previousDelegate = current
+                }
+                window.delegate = closeDelegate
             }
         }
 
@@ -186,6 +238,7 @@ private struct WindowObserverView: NSViewRepresentable {
             observedWindow = window
 
             AppCoordinator.shared.registerWindow(window, storeId: storeId, kind: kind)
+            installCloseDelegateIfNeeded(on: window)
             syncWindowDocumentState(window)
             if window.isMainWindow || window.isKeyWindow {
                 StoreRegistry.shared.activeStoreId = storeId
@@ -200,6 +253,9 @@ private struct WindowObserverView: NSViewRepresentable {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     StoreRegistry.shared.activeStoreId = self.storeId
+                    if let window = self.observedWindow {
+                        self.installCloseDelegateIfNeeded(on: window)
+                    }
                 }
             })
 
@@ -211,6 +267,9 @@ private struct WindowObserverView: NSViewRepresentable {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     StoreRegistry.shared.activeStoreId = self.storeId
+                    if let window = self.observedWindow {
+                        self.installCloseDelegateIfNeeded(on: window)
+                    }
                 }
             })
 
@@ -232,6 +291,10 @@ private struct WindowObserverView: NSViewRepresentable {
             }
             tokens.removeAll()
             if let old = observedWindow {
+                if old.delegate === closeDelegate {
+                    old.delegate = closeDelegate?.previousDelegate
+                }
+                closeDelegate = nil
                 AppCoordinator.shared.unregisterWindow(old)
                 observedWindow = nil
             }
@@ -262,7 +325,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return .terminateNow
         }
 
-        let modifiedStores = StoreRegistry.shared.stores.values.filter { AppCoordinator.shared.isStoreDirty($0) }
+        let modifiedStores = StoreRegistry.shared.stores.values.filter { $0.isModified }
         guard !modifiedStores.isEmpty else {
             return .terminateNow
         }

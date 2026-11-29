@@ -26,7 +26,6 @@ final class AppCoordinator: ObservableObject {
     @Published private(set) var activeRedoLabel: String?
     @Published private(set) var hasKeyWindow = false
     @Published private(set) var isEditingText = false
-    @Published private(set) var savedRevisions: [UUID: Int] = [:]
 
     private struct TrackedWindow {
         let storeId: UUID
@@ -36,6 +35,10 @@ final class AppCoordinator: ObservableObject {
 
     private var trackedWindows: [ObjectIdentifier: TrackedWindow] = [:]
     private var untitledTempDirs: [UUID: URL] = [:]
+    /// Documents whose windows may close (or whose store may be released) without asking to save again.
+    private var discardingStoreIds: Set<UUID> = []
+    /// Documents whose unsaved-changes alert is currently shown; stops a second alert from piling up.
+    private var closingStoreIds: Set<UUID> = []
     private var openWindowHandler: ((RoomcraftWindowKind, WindowTarget) -> Void)?
     private var pendingOpens: [(RoomcraftWindowKind, WindowTarget)] = []
     private var windowWaiters: [WindowWaitKey: [CheckedContinuation<NSWindow, Never>]] = [:]
@@ -62,7 +65,10 @@ final class AppCoordinator: ObservableObject {
         let names: [Notification.Name] = [
             NSWindow.didBecomeKeyNotification,
             NSWindow.didResignKeyNotification,
-            NSWindow.willCloseNotification
+            NSWindow.willCloseNotification,
+            // Sent after the window updated its first responder: a text field that took or lost the focus is
+            // seen right away, without waiting for the next keystroke.
+            NSWindow.didUpdateNotification
         ]
         for name in names {
             windowObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -72,7 +78,7 @@ final class AppCoordinator: ObservableObject {
             })
         }
         if !SnapshotRunner.isEnabled {
-            responderMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
+            responderMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
                 Task { @MainActor [weak self] in
                     self?.refreshWindowAndResponderState()
                 }
@@ -85,13 +91,23 @@ final class AppCoordinator: ObservableObject {
     func refreshWindowAndResponderState() {
         let keyWin = NSApp?.keyWindow
         let nextHasKey = keyWin != nil
-        let nextEditingText = (keyWin?.firstResponder as? NSText) != nil
+        let nextEditingText = isTextEditing(in: keyWin)
         if hasKeyWindow != nextHasKey {
             hasKeyWindow = nextHasKey
         }
         if isEditingText != nextEditingText {
             isEditingText = nextEditingText
         }
+    }
+
+    /// A text field has the focus: NSTextView (TextField/TextEditor), NSTextField, or a text view inside a view
+    /// based SwiftUI control (TextField in a form or a search field).
+    private func isTextEditing(in window: NSWindow?) -> Bool {
+        guard let responder = window?.firstResponder as? NSResponder else { return false }
+        if responder is NSText { return true }
+        if let editor = window?.fieldEditor(false, for: nil), responder === editor { return true }
+        if let control = responder as? NSControl, control.currentEditor() != nil { return true }
+        return false
     }
 
     private func observeActiveStore() {
@@ -166,9 +182,14 @@ final class AppCoordinator: ObservableObject {
         pruneDeadWindows()
         if !SnapshotRunner.isEnabled, let storeId = removed?.storeId {
             let stillHasWindow = trackedWindows.values.contains { $0.storeId == storeId && $0.window != nil }
-            if !stillHasWindow, let store = StoreRegistry.shared.store(storeId), !isStoreDirty(store) {
-                StoreRegistry.shared.close(storeId)
-                cleanupStoreTracking(storeId)
+            if !stillHasWindow, let store = StoreRegistry.shared.store(storeId) {
+                if store.isModified && discardingStoreIds.remove(storeId) == nil {
+                    // Last window of a modified document: same alert as Maj-Cmd-W.
+                    closeStoreWithConfirmation(store)
+                } else {
+                    StoreRegistry.shared.close(storeId)
+                    cleanupStoreTracking(storeId)
+                }
             }
         }
         refreshWindowAndResponderState()
@@ -221,13 +242,6 @@ final class AppCoordinator: ObservableObject {
 
     func isUntitled(_ storeId: UUID) -> Bool {
         untitledTempDirs[storeId] != nil
-    }
-
-    func isStoreDirty(_ store: HomeStore) -> Bool {
-        if let savedRev = savedRevisions[store.id] {
-            return store.isModified && store.revision != savedRev
-        }
-        return store.isModified
     }
 
     func newPlan(kind: RoomcraftWindowKind = .plan) {
@@ -322,7 +336,6 @@ final class AppCoordinator: ObservableObject {
         guard store.lastError == nil else {
             return false
         }
-        savedRevisions[store.id] = store.revision
         if let url = store.url {
             recordRecent(url)
         }
@@ -349,7 +362,6 @@ final class AppCoordinator: ObservableObject {
         if let tempDir = untitledTempDirs.removeValue(forKey: store.id) {
             try? FileManager.default.removeItem(at: tempDir)
         }
-        savedRevisions[store.id] = store.revision
         if let url = store.url {
             recordRecent(url)
         }
@@ -413,7 +425,7 @@ final class AppCoordinator: ObservableObject {
                 $0.storeId == tracked.storeId && $0.window != nil
             }.count
             if remainingForStore <= 1, let store = StoreRegistry.shared.store(tracked.storeId) {
-                if isStoreDirty(store) {
+                if store.isModified {
                     closeStoreWithConfirmation(store)
                 } else {
                     finishClosingStore(store.id)
@@ -429,17 +441,65 @@ final class AppCoordinator: ObservableObject {
         closeStoreWithConfirmation(store)
     }
 
+    /// Called from NSWindowDelegate.windowShouldClose when the user clicks the red close button.
+    func shouldCloseWindow(_ window: NSWindow) -> Bool {
+        if SnapshotRunner.isEnabled {
+            return true
+        }
+        pruneDeadWindows()
+        guard let tracked = trackedWindows[ObjectIdentifier(window)] else {
+            return true
+        }
+        let remainingForStore = trackedWindows.values.filter {
+            $0.storeId == tracked.storeId && $0.window != nil
+        }.count
+        guard remainingForStore <= 1,
+              let store = StoreRegistry.shared.store(tracked.storeId),
+              store.isModified else {
+            return true
+        }
+
+        switch runUnsavedChangesAlert(for: store) {
+        case .alertFirstButtonReturn:
+            // The alert already left the windowShouldClose call: closing it later must not ask again.
+            discardChanges(of: store)
+            Task { @MainActor in
+                let saved = await self.saveStore(store)
+                if saved {
+                    self.finishClosingStore(store.id)
+                }
+            }
+            return false
+        case .alertSecondButtonReturn:
+            discardChanges(of: store)
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Lets the next close of this document's windows go through without the unsaved-changes alert.
+    private func discardChanges(of store: HomeStore) {
+        discardingStoreIds.insert(store.id)
+    }
+
+    private func runUnsavedChangesAlert(for store: HomeStore) -> NSApplication.ModalResponse {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Voulez-vous enregistrer les modifications apportées à « \(store.displayName) » ?"
+        alert.informativeText = "Vos modifications seront perdues si vous ne les enregistrez pas."
+        alert.addButton(withTitle: "Enregistrer")
+        alert.addButton(withTitle: "Ne pas enregistrer")
+        alert.addButton(withTitle: "Annuler")
+        return alert.runModal()
+    }
+
     private func closeStoreWithConfirmation(_ store: HomeStore) {
-        if isStoreDirty(store) {
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = "Voulez-vous enregistrer les modifications apportées à « \(store.displayName) » ?"
-            alert.informativeText = "Vos modifications seront perdues si vous ne les enregistrez pas."
-            alert.addButton(withTitle: "Enregistrer")
-            alert.addButton(withTitle: "Ne pas enregistrer")
-            alert.addButton(withTitle: "Annuler")
-            let response = alert.runModal()
-            switch response {
+        // A close is already waiting for this document's alert: never open a second one on top.
+        guard closingStoreIds.insert(store.id).inserted else { return }
+        defer { closingStoreIds.remove(store.id) }
+        if store.isModified {
+            switch runUnsavedChangesAlert(for: store) {
             case .alertFirstButtonReturn:
                 Task {
                     let saved = await self.saveStore(store)
@@ -460,7 +520,27 @@ final class AppCoordinator: ObservableObject {
     // MARK: - Responder-Safe Edit Dispatch
 
     private var isFirstResponderText: Bool {
-        (NSApp?.keyWindow?.firstResponder as? NSText) != nil
+        isTextEditing(in: NSApp?.keyWindow)
+    }
+
+    func performUndo(furnitureEditorActions: FurnitureEditorCommandActions?) {
+        if isFirstResponderText {
+            NSApp?.sendAction(Selector(("undo:")), to: nil, from: nil)
+        } else if let furnitureEditorActions {
+            furnitureEditorActions.undo()
+        } else {
+            StoreRegistry.shared.activeStore?.undo()
+        }
+    }
+
+    func performRedo(furnitureEditorActions: FurnitureEditorCommandActions?) {
+        if isFirstResponderText {
+            NSApp?.sendAction(Selector(("redo:")), to: nil, from: nil)
+        } else if let furnitureEditorActions {
+            furnitureEditorActions.redo()
+        } else {
+            StoreRegistry.shared.activeStore?.redo()
+        }
     }
 
     func performCut(planActions: PlanCommandActions?) {
@@ -505,6 +585,7 @@ final class AppCoordinator: ObservableObject {
 
     private func finishClosingStore(_ storeId: UUID) {
         pruneDeadWindows()
+        let before = Set(trackedWindows.keys)
         let windowsToClose = trackedWindows.values
             .filter { $0.storeId == storeId }
             .compactMap { $0.window }
@@ -513,10 +594,18 @@ final class AppCoordinator: ObservableObject {
         }
         StoreRegistry.shared.close(storeId)
         cleanupStoreTracking(storeId)
+        pruneDeadWindows()
+        let surviving = trackedWindows.compactMap(\.value.window)
+        guard !surviving.isEmpty, before.isDisjoint(with: trackedWindows.keys),
+              let keyWindow = NSApp?.keyWindow, !surviving.contains(keyWindow) else { return }
+        // The closed document was the one SwiftUI had focused: the menus (Cmd-S, Cmd-1..4, Cmd-Q's target)
+        // would stay bound to a scene that no longer exists. Focus a window that is still open.
+        surviving[0].makeKeyAndOrderFront(nil)
     }
 
     private func cleanupStoreTracking(_ storeId: UUID) {
-        savedRevisions.removeValue(forKey: storeId)
+        discardingStoreIds.remove(storeId)
+        closingStoreIds.remove(storeId)
         if let tempDir = untitledTempDirs.removeValue(forKey: storeId) {
             try? FileManager.default.removeItem(at: tempDir)
         }

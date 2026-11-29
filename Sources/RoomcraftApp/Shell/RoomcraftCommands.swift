@@ -5,6 +5,7 @@ import SwiftUI
 struct RoomcraftCommands: Commands {
     @ObservedObject var coordinator: AppCoordinator
     @FocusedValue(\.planActions) private var planActions
+    @FocusedValue(\.furnitureEditorActions) private var furnitureEditorActions
     @FocusedValue(\.view3DActions) private var view3DActions
     @Environment(\.openWindow) private var openWindow
 
@@ -92,16 +93,16 @@ struct RoomcraftCommands: Commands {
 
         CommandGroup(replacing: .undoRedo) {
             Button(undoTitle) {
-                StoreRegistry.shared.activeStore?.undo()
+                coordinator.performUndo(furnitureEditorActions: furnitureEditorActions)
             }
             .keyboardShortcut("z", modifiers: .command)
-            .disabled(!coordinator.activeCanUndo)
+            .disabled(!canUndo)
 
             Button(redoTitle) {
-                StoreRegistry.shared.activeStore?.redo()
+                coordinator.performRedo(furnitureEditorActions: furnitureEditorActions)
             }
             .keyboardShortcut("z", modifiers: [.command, .shift])
-            .disabled(!coordinator.activeCanRedo)
+            .disabled(!canRedo)
         }
 
         CommandGroup(replacing: .pasteboard) {
@@ -355,7 +356,23 @@ struct RoomcraftCommands: Commands {
         return planActions != nil
     }
 
+    // Cmd-Z goes to the focused text field first, then to the furniture editor, then to the document.
+    private var canUndo: Bool {
+        if coordinator.isEditingText { return true }
+        if let furnitureEditorActions { return furnitureEditorActions.canUndo }
+        return coordinator.activeCanUndo
+    }
+
+    private var canRedo: Bool {
+        if coordinator.isEditingText { return true }
+        if let furnitureEditorActions { return furnitureEditorActions.canRedo }
+        return coordinator.activeCanRedo
+    }
+
     private var undoTitle: String {
+        if coordinator.isEditingText || furnitureEditorActions != nil {
+            return "Annuler"
+        }
         if let label = coordinator.activeUndoLabel, !label.isEmpty {
             return "Annuler \(label)"
         }
@@ -363,6 +380,9 @@ struct RoomcraftCommands: Commands {
     }
 
     private var redoTitle: String {
+        if coordinator.isEditingText || furnitureEditorActions != nil {
+            return "Rétablir"
+        }
         if let label = coordinator.activeRedoLabel, !label.isEmpty {
             return "Rétablir \(label)"
         }
