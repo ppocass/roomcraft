@@ -809,25 +809,13 @@ final class PlanDragController: ObservableObject {
             computedGuides = snap.guides
 
             if armedInitialWalls.isEmpty {
-                let tempPiece = HomePiece(
-                    id: primaryId,
-                    kind: primaryPiece?.kind ?? .furniture,
-                    level: primaryPiece?.level,
-                    name: primaryPiece?.name,
-                    x: snap.center.x,
-                    y: snap.center.y,
-                    elevation: primaryStart.elevation,
-                    angle: isSinglePieceOrGroup ? snap.angle : primaryStart.angle,
+                computedDistances = PlanGeometryMath.wallDistances(
+                    center: snap.center,
                     width: primaryStart.width,
                     depth: snappedDepth ?? primaryStart.depth,
-                    height: primaryStart.height,
-                    model: primaryPiece?.model,
-                    color: primaryPiece?.color,
-                    visible: primaryPiece?.visible ?? true,
-                    modelMirrored: primaryPiece?.modelMirrored ?? false,
-                    groupPath: primaryPiece?.groupPath ?? []
+                    angle: isSinglePieceOrGroup ? snap.angle : primaryStart.angle,
+                    wallOutlines: scene.wallOutlines
                 )
-                computedDistances = PlanGeometryMath.wallDistances(for: tempPiece, wallOutlines: scene.wallOutlines)
             }
         } else if magnetismActive {
             dx = PlanSnapping.snapLength(rawDx, settings: snapSettings)
@@ -1326,8 +1314,9 @@ final class PlanDragController: ObservableObject {
         )
         pendingRestoredGroupIds = Set(selectedGroups.map(\.id))
 
+        let pieceMoves = pieceUpdates
         store.apply(label) { doc in
-            for u in pieceUpdates {
+            for u in pieceMoves {
                 try doc.movePiece(id: u.id, x: u.x, y: u.y)
             }
             for u in wallUpdates {
@@ -1382,9 +1371,10 @@ final class PlanDragController: ObservableObject {
             ? "Pivoter \(pieceLabel(updates[0].id, in: scene))"
             : "Pivoter \(updates.count) meubles"
 
+        let frozenUpdates = updates
         pendingRestoredGroupIds = groupIds
         store.apply(label) { doc in
-            for u in updates {
+            for u in frozenUpdates {
                 try doc.movePiece(id: u.id, x: u.x, y: u.y, angle: u.angle)
             }
         }
@@ -1529,11 +1519,12 @@ final class PlanDragController: ObservableObject {
         }
         guard orderedIds.count >= 2 else { return }
 
+        let idsToGroup = orderedIds
         Task {
             do {
                 let groupIdBox = PlanResultBox<String?>(nil)
                 let changed = try await store.session.apply("Grouper") { doc in
-                    let groupId = try doc.groupPieces(orderedIds, name: "Groupe")
+                    let groupId = try doc.groupPieces(idsToGroup, name: "Groupe")
                     groupIdBox.set(groupId)
                 }
                 if changed {

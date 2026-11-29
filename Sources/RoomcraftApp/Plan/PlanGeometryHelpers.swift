@@ -834,15 +834,31 @@ enum PlanGeometryMath {
 
     /// Axis-aligned wall distances from the rotated piece bounding box edges in 4 cardinal directions.
     static func wallDistances(for piece: HomePiece, wallOutlines: [String: [PlanPoint]]) -> DynamicWallDistances {
-        let c = abs(cos(piece.angle))
-        let s = abs(sin(piece.angle))
-        let halfW = (piece.width * c + piece.depth * s) / 2.0
-        let halfD = (piece.width * s + piece.depth * c) / 2.0
+        wallDistances(
+            center: PlanPoint(x: piece.x, y: piece.y),
+            width: piece.width,
+            depth: piece.depth,
+            angle: piece.angle,
+            wallOutlines: wallOutlines
+        )
+    }
 
-        let leftStart = PlanPoint(x: piece.x - halfW, y: piece.y)
-        let rightStart = PlanPoint(x: piece.x + halfW, y: piece.y)
-        let upStart = PlanPoint(x: piece.x, y: piece.y - halfD)
-        let downStart = PlanPoint(x: piece.x, y: piece.y + halfD)
+    static func wallDistances(
+        center: PlanPoint,
+        width: Double,
+        depth: Double,
+        angle: Double,
+        wallOutlines: [String: [PlanPoint]]
+    ) -> DynamicWallDistances {
+        let c = abs(cos(angle))
+        let s = abs(sin(angle))
+        let halfW = (width * c + depth * s) / 2.0
+        let halfD = (width * s + depth * c) / 2.0
+
+        let leftStart = PlanPoint(x: center.x - halfW, y: center.y)
+        let rightStart = PlanPoint(x: center.x + halfW, y: center.y)
+        let upStart = PlanPoint(x: center.x, y: center.y - halfD)
+        let downStart = PlanPoint(x: center.x, y: center.y + halfD)
 
         var minLeft: Double?
         var minRight: Double?
@@ -854,8 +870,8 @@ enum PlanGeometryMath {
                 let p1 = outline[i]
                 let p2 = outline[(i + 1) % outline.count]
 
-                // Horizontal rays at y = piece.y
-                let y = piece.y
+                // Horizontal rays at y = center.y
+                let y = center.y
                 if (p1.y <= y && p2.y > y) || (p2.y <= y && p1.y > y) {
                     let t = (y - p1.y) / (p2.y - p1.y)
                     let ix = p1.x + t * (p2.x - p1.x)
@@ -880,8 +896,8 @@ enum PlanGeometryMath {
                     }
                 }
 
-                // Vertical rays at x = piece.x
-                let x = piece.x
+                // Vertical rays at x = center.x
+                let x = center.x
                 if (p1.x <= x && p2.x > x) || (p2.x <= x && p1.x > x) {
                     let t = (x - p1.x) / (p2.x - p1.x)
                     let iy = p1.y + t * (p2.y - p1.y)
@@ -909,7 +925,7 @@ enum PlanGeometryMath {
         }
 
         return DynamicWallDistances(
-            center: PlanPoint(x: piece.x, y: piece.y),
+            center: center,
             left: minLeft.map { DynamicWallDistances.RayHit(from: leftStart, to: PlanPoint(x: leftStart.x - $0, y: leftStart.y), distanceCm: $0) },
             right: minRight.map { DynamicWallDistances.RayHit(from: rightStart, to: PlanPoint(x: rightStart.x + $0, y: rightStart.y), distanceCm: $0) },
             up: minUp.map { DynamicWallDistances.RayHit(from: upStart, to: PlanPoint(x: upStart.x, y: upStart.y - $0), distanceCm: $0) },
