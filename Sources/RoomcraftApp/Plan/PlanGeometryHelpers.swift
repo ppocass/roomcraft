@@ -1,0 +1,447 @@
+#if os(macOS)
+import AppKit
+import SwiftUI
+import RoomcraftCore
+
+/// Viewport mapping between SH3D plan coordinates (cm, y down) and view points (px, y down).
+struct PlanViewport: Equatable, Sendable {
+    static let minScale: Double = 0.05
+    static let maxScale: Double = 20.0
+
+    var offset: CGPoint = .zero
+    var scale: Double = 1.0
+
+    func screenPoint(for world: PlanPoint) -> CGPoint {
+        CGPoint(
+            x: world.x * scale + offset.x,
+            y: world.y * scale + offset.y
+        )
+    }
+
+    func worldPoint(for screen: CGPoint) -> PlanPoint {
+        PlanPoint(
+            x: (screen.x - offset.x) / scale,
+            y: (screen.y - offset.y) / scale
+        )
+    }
+
+    mutating func zoom(by factor: Double, around screenAnchor: CGPoint) {
+        let clamped = min(Self.maxScale, max(Self.minScale, scale * factor))
+        guard clamped != scale else { return }
+        let worldAnchor = worldPoint(for: screenAnchor)
+        scale = clamped
+        offset = CGPoint(
+            x: screenAnchor.x - worldAnchor.x * clamped,
+            y: screenAnchor.y - worldAnchor.y * clamped
+        )
+    }
+
+    mutating func pan(by delta: CGSize) {
+        offset.x += delta.width
+        offset.y += delta.height
+    }
+
+    static func fitted(bounds: PlanBounds?, in size: CGSize, margin: Double = 40.0) -> PlanViewport {
+        guard size.width > 0, size.height > 0 else { return PlanViewport() }
+        guard let bounds else {
+            return PlanViewport(
+                offset: CGPoint(x: size.width / 2, y: size.height / 2),
+                scale: 1.0
+            )
+        }
+        let availW = max(1.0, size.width - margin * 2.0)
+        let availH = max(1.0, size.height - margin * 2.0)
+        let worldW = max(1.0, bounds.width)
+        let worldH = max(1.0, bounds.height)
+        let scale = min(Self.maxScale, max(Self.minScale, min(availW / worldW, availH / worldH)))
+        let center = bounds.center
+        return PlanViewport(
+            offset: CGPoint(
+                x: size.width / 2.0 - center.x * scale,
+                y: size.height / 2.0 - center.y * scale
+            ),
+            scale: scale
+        )
+    }
+}
+
+struct PlanBounds: Equatable, Sendable {
+    var minX: Double
+    var minY: Double
+    var maxX: Double
+    var maxY: Double
+
+    var width: Double { maxX - minX }
+    var height: Double { maxY - minY }
+    var center: PlanPoint { PlanPoint(x: (minX + maxX) / 2.0, y: (minY + maxY) / 2.0) }
+
+    mutating func expand(to point: PlanPoint) {
+        if point.x < minX { minX = point.x }
+        if point.y < minY { minY = point.y }
+        if point.x > maxX { maxX = point.x }
+        if point.y > maxY { maxY = point.y }
+    }
+
+    static func compute(
+        rooms: [HomeRoom],
+        walls: [HomeWall],
+        wallOutlines: [String: [PlanPoint]],
+        pieces: [HomePiece],
+        labels: [HomeLabel],
+        dimensionLines: [HomeDimensionLine]
+    ) -> PlanBounds? {
+        var bounds: PlanBounds?
+        func include(_ p: PlanPoint) {
+            if bounds == nil {
+                bounds = PlanBounds(minX: p.x, minY: p.y, maxX: p.x, maxY: p.y)
+            } else {
+                bounds?.expand(to: p)
+            }
+        }
+
+        for room in rooms {
+            for p in room.points { include(p) }
+        }
+        for wall in walls {
+            if let outline = wallOutlines[wall.id], !outline.isEmpty {
+                for p in outline { include(p) }
+            } else {
+                include(wall.start)
+                include(wall.end)
+            }
+        }
+        for piece in pieces {
+            for corner in PlanGeometryMath.pieceCorners(piece) {
+                include(corner)
+            }
+        }
+        for label in labels {
+            include(PlanPoint(x: label.x, y: label.y))
+        }
+        for dim in dimensionLines {
+            include(dim.start)
+            include(dim.end)
+        }
+        return bounds
+    }
+}
+
+/// Active elements filtered by the selected level, plus precomputed wall outlines.
+struct LevelSceneData: Sendable {
+    var levels: [HomeLevel]
+    var selectedLevelId: String?
+    var rooms: [HomeRoom]
+    var walls: [HomeWall]
+    var wallOutlines: [String: [PlanPoint]]
+    var pieces: [HomePiece]
+    var labels: [HomeLabel]
+    var dimensionLines: [HomeDimensionLine]
+
+    static func build(from snapshot: HomeSnapshot, selectedLevelId: String?) -> LevelSceneData {
+        let sortedLevels = snapshot.levels.sorted {
+            if $0.elevationIndex != $1.elevationIndex {
+                return $0.elevationIndex < $1.elevationIndex
+            }
+            return $0.elevation < $1.elevation
+        }
+
+        let effectiveLevelId: String?
+        if sortedLevels.isEmpty {
+            effectiveLevelId = nil
+        } else if let selectedLevelId, sortedLevels.contains(where: { $0.id == selectedLevelId }) {
+            effectiveLevelId = selectedLevelId
+        } else {
+            effectiveLevelId = sortedLevels.first?.id
+        }
+
+        func isVisible(level: String?) -> Bool {
+            guard let effectiveLevelId else { return true }
+            return level == nil || level == effectiveLevelId
+        }
+
+        let rooms = snapshot.rooms.filter { isVisible(level: $0.level) }
+        let walls = snapshot.walls.filter { isVisible(level: $0.level) }
+        let pieces = snapshot.pieces.filter { isVisible(level: $0.level) }
+        let labels = snapshot.labels.filter { isVisible(level: $0.level) }
+        let dimensionLines = snapshot.dimensionLines.filter { isVisible(level: $0.level) }
+
+        let inputs = walls.map {
+            WallGeometryInput(
+                id: $0.id,
+                start: $0.start,
+                end: $0.end,
+                thickness: $0.thickness,
+                arcExtent: $0.arcExtent,
+                wallAtStart: $0.wallAtStart,
+                wallAtEnd: $0.wallAtEnd
+            )
+        }
+        let wallOutlines = WallGeometry.outlines(inputs)
+
+        return LevelSceneData(
+            levels: sortedLevels,
+            selectedLevelId: effectiveLevelId,
+            rooms: rooms,
+            walls: walls,
+            wallOutlines: wallOutlines,
+            pieces: pieces,
+            labels: labels,
+            dimensionLines: dimensionLines
+        )
+    }
+}
+
+struct DynamicWallDistances: Equatable, Sendable {
+    struct RayHit: Equatable, Sendable {
+        var from: PlanPoint
+        var to: PlanPoint
+        var distanceCm: Double
+    }
+
+    var center: PlanPoint
+    var left: RayHit?
+    var right: RayHit?
+    var up: RayHit?
+    var down: RayHit?
+}
+
+enum PlanGeometryMath {
+    static func centroid(of points: [PlanPoint]) -> PlanPoint? {
+        guard !points.isEmpty else { return nil }
+        if points.count < 3 {
+            let sx = points.reduce(0.0) { $0 + $1.x }
+            let sy = points.reduce(0.0) { $0 + $1.y }
+            return PlanPoint(x: sx / Double(points.count), y: sy / Double(points.count))
+        }
+
+        var doubleArea = 0.0
+        var cx = 0.0
+        var cy = 0.0
+        for i in points.indices {
+            let p0 = points[i]
+            let p1 = points[(i + 1) % points.count]
+            let cross = p0.x * p1.y - p1.x * p0.y
+            doubleArea += cross
+            cx += (p0.x + p1.x) * cross
+            cy += (p0.y + p1.y) * cross
+        }
+        if abs(doubleArea) < 1e-6 {
+            let sx = points.reduce(0.0) { $0 + $1.x }
+            let sy = points.reduce(0.0) { $0 + $1.y }
+            return PlanPoint(x: sx / Double(points.count), y: sy / Double(points.count))
+        }
+        let factor = 1.0 / (3.0 * doubleArea)
+        return PlanPoint(x: cx * factor, y: cy * factor)
+    }
+
+    static func pieceCorners(_ piece: HomePiece) -> [PlanPoint] {
+        let hw = piece.width / 2.0
+        let hd = piece.depth / 2.0
+        let c = cos(piece.angle)
+        let s = sin(piece.angle)
+        let localCorners = [
+            (-hw, -hd),
+            (hw, -hd),
+            (hw, hd),
+            (-hw, hd),
+        ]
+        return localCorners.map { lx, ly in
+            PlanPoint(
+                x: piece.x + lx * c - ly * s,
+                y: piece.y + lx * s + ly * c
+            )
+        }
+    }
+
+    static func pieceContains(_ piece: HomePiece, point: PlanPoint, tolerance: Double = 0) -> Bool {
+        let dx = point.x - piece.x
+        let dy = point.y - piece.y
+        let c = cos(-piece.angle)
+        let s = sin(-piece.angle)
+        let lx = dx * c - dy * s
+        let ly = dx * s + dy * c
+        return abs(lx) <= piece.width / 2.0 + tolerance && abs(ly) <= piece.depth / 2.0 + tolerance
+    }
+
+    /// Hit-tests in priority order: furniture > doorOrWindow > wall > room.
+    static func hitTest(
+        worldPoint: PlanPoint,
+        scene: LevelSceneData,
+        scale: Double,
+        pieceOverrides: [String: PlanPoint] = [:]
+    ) -> String? {
+        let pieceTolerance = max(0.0, 2.0 / max(scale, 0.05))
+
+        // 1. Furniture (non-doorOrWindow pieces)
+        for piece in scene.pieces.reversed() where piece.kind != .doorOrWindow {
+            var adjusted = piece
+            if let pos = pieceOverrides[piece.id] {
+                adjusted.x = pos.x
+                adjusted.y = pos.y
+            }
+            if pieceContains(adjusted, point: worldPoint, tolerance: pieceTolerance) {
+                return piece.id
+            }
+        }
+
+        // 2. Doors and windows
+        for piece in scene.pieces.reversed() where piece.kind == .doorOrWindow {
+            var adjusted = piece
+            if let pos = pieceOverrides[piece.id] {
+                adjusted.x = pos.x
+                adjusted.y = pos.y
+            }
+            if pieceContains(adjusted, point: worldPoint, tolerance: pieceTolerance) {
+                return piece.id
+            }
+        }
+
+        // 3. Walls
+        for wall in scene.walls.reversed() {
+            if let outline = scene.wallOutlines[wall.id], outline.count >= 3,
+               Polygon2D.contains(outline, worldPoint) {
+                return wall.id
+            }
+        }
+
+        // 4. Rooms
+        for room in scene.rooms.reversed() {
+            if room.points.count >= 3, Polygon2D.contains(room.points, worldPoint) {
+                return room.id
+            }
+        }
+
+        return nil
+    }
+
+    /// Axis-aligned wall distances from the rotated piece bounding box edges in 4 cardinal directions.
+    static func wallDistances(for piece: HomePiece, wallOutlines: [String: [PlanPoint]]) -> DynamicWallDistances {
+        let c = abs(cos(piece.angle))
+        let s = abs(sin(piece.angle))
+        let halfW = (piece.width * c + piece.depth * s) / 2.0
+        let halfD = (piece.width * s + piece.depth * c) / 2.0
+
+        let leftStart = PlanPoint(x: piece.x - halfW, y: piece.y)
+        let rightStart = PlanPoint(x: piece.x + halfW, y: piece.y)
+        let upStart = PlanPoint(x: piece.x, y: piece.y - halfD)
+        let downStart = PlanPoint(x: piece.x, y: piece.y + halfD)
+
+        var minLeft: Double?
+        var minRight: Double?
+        var minUp: Double?
+        var minDown: Double?
+
+        for outline in wallOutlines.values where outline.count >= 2 {
+            for i in outline.indices {
+                let p1 = outline[i]
+                let p2 = outline[(i + 1) % outline.count]
+
+                // Horizontal rays at y = piece.y
+                let y = piece.y
+                if (p1.y <= y && p2.y > y) || (p2.y <= y && p1.y > y) {
+                    let t = (y - p1.y) / (p2.y - p1.y)
+                    let ix = p1.x + t * (p2.x - p1.x)
+                    if ix <= leftStart.x {
+                        let d = leftStart.x - ix
+                        if minLeft == nil || d < minLeft! { minLeft = d }
+                    }
+                    if ix >= rightStart.x {
+                        let d = ix - rightStart.x
+                        if minRight == nil || d < minRight! { minRight = d }
+                    }
+                } else if abs(p1.y - y) < 1e-6 && abs(p2.y - y) < 1e-6 {
+                    for ix in [p1.x, p2.x] {
+                        if ix <= leftStart.x {
+                            let d = leftStart.x - ix
+                            if minLeft == nil || d < minLeft! { minLeft = d }
+                        }
+                        if ix >= rightStart.x {
+                            let d = ix - rightStart.x
+                            if minRight == nil || d < minRight! { minRight = d }
+                        }
+                    }
+                }
+
+                // Vertical rays at x = piece.x
+                let x = piece.x
+                if (p1.x <= x && p2.x > x) || (p2.x <= x && p1.x > x) {
+                    let t = (x - p1.x) / (p2.x - p1.x)
+                    let iy = p1.y + t * (p2.y - p1.y)
+                    if iy <= upStart.y {
+                        let d = upStart.y - iy
+                        if minUp == nil || d < minUp! { minUp = d }
+                    }
+                    if iy >= downStart.y {
+                        let d = iy - downStart.y
+                        if minDown == nil || d < minDown! { minDown = d }
+                    }
+                } else if abs(p1.x - x) < 1e-6 && abs(p2.x - x) < 1e-6 {
+                    for iy in [p1.y, p2.y] {
+                        if iy <= upStart.y {
+                            let d = upStart.y - iy
+                            if minUp == nil || d < minUp! { minUp = d }
+                        }
+                        if iy >= downStart.y {
+                            let d = iy - downStart.y
+                            if minDown == nil || d < minDown! { minDown = d }
+                        }
+                    }
+                }
+            }
+        }
+
+        return DynamicWallDistances(
+            center: PlanPoint(x: piece.x, y: piece.y),
+            left: minLeft.map { DynamicWallDistances.RayHit(from: leftStart, to: PlanPoint(x: leftStart.x - $0, y: leftStart.y), distanceCm: $0) },
+            right: minRight.map { DynamicWallDistances.RayHit(from: rightStart, to: PlanPoint(x: rightStart.x + $0, y: rightStart.y), distanceCm: $0) },
+            up: minUp.map { DynamicWallDistances.RayHit(from: upStart, to: PlanPoint(x: upStart.x, y: upStart.y - $0), distanceCm: $0) },
+            down: minDown.map { DynamicWallDistances.RayHit(from: downStart, to: PlanPoint(x: downStart.x, y: downStart.y + $0), distanceCm: $0) }
+        )
+    }
+}
+
+enum PlanFormatters {
+    static func areaM2(_ areaCm2: Double) -> String {
+        let m2 = areaCm2 / 10_000.0
+        return String(format: "%.2f", m2).replacingOccurrences(of: ".", with: ",") + " m²"
+    }
+
+    static func cm(_ value: Double, decimalsIfNeeded: Bool = false) -> String {
+        if !decimalsIfNeeded || abs(value - value.rounded()) < 0.05 {
+            return "\(Int(value.rounded())) cm"
+        }
+        return String(format: "%.1f", value).replacingOccurrences(of: ".", with: ",") + " cm"
+    }
+
+    static func numberField(_ value: Double) -> String {
+        if abs(value - value.rounded()) < 0.005 {
+            return "\(Int(value.rounded()))"
+        }
+        return String(format: "%.2f", value).replacingOccurrences(of: ".", with: ",")
+    }
+
+    static func parseNumber(_ text: String) -> Double? {
+        let normalized = text
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: ".")
+        guard let v = Double(normalized), v.isFinite else { return nil }
+        return v
+    }
+
+    static func color(fromARGB value: UInt32?) -> Color {
+        guard let value else { return .white }
+        let r = Double((value >> 16) & 0xFF) / 255.0
+        let g = Double((value >> 8) & 0xFF) / 255.0
+        let b = Double(value & 0xFF) / 255.0
+        return Color(.sRGB, red: r, green: g, blue: b, opacity: 1.0)
+    }
+
+    static func argb(from color: Color) -> UInt32 {
+        let nsColor = NSColor(color).usingColorSpace(.sRGB) ?? .white
+        let r = UInt32(max(0, min(255, (nsColor.redComponent * 255.0).rounded())))
+        let g = UInt32(max(0, min(255, (nsColor.greenComponent * 255.0).rounded())))
+        let b = UInt32(max(0, min(255, (nsColor.blueComponent * 255.0).rounded())))
+        return 0xFF000000 | (r << 16) | (g << 8) | b
+    }
+}
+#endif
