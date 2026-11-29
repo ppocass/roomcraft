@@ -162,12 +162,12 @@ struct RoomcraftCommands: Commands {
             Button("Modifier...") {
                 planActions?.modify()
             }
-            .disabled(planActions == nil || (planActions?.selectionCount ?? 0) != 1)
+            .disabled(!(planActions?.canModify ?? false) || (planActions?.selectionCount ?? 0) != 1)
 
             Button("Pivoter de 90°") {
                 planActions?.rotate90()
             }
-            .disabled(planActions == nil || (planActions?.selectionCount ?? 0) == 0)
+            .disabled(!(planActions?.canRotate ?? false))
 
             Button("Modifier ce meuble") {
                 planActions?.editRecipe()
@@ -193,12 +193,12 @@ struct RoomcraftCommands: Commands {
                 planActions?.modify()
             }
             .keyboardShortcut("e", modifiers: .command)
-            .disabled(planActions == nil || (planActions?.selectionCount ?? 0) == 0)
+            .disabled(!(planActions?.canModify ?? false) || (planActions?.selectionCount ?? 0) != 1)
 
             Button("Pivoter de 90 degrés") {
                 planActions?.rotate90()
             }
-            .disabled(planActions == nil || (planActions?.selectionCount ?? 0) == 0)
+            .disabled(!(planActions?.canRotate ?? false))
 
             Divider()
 
