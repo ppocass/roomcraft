@@ -500,22 +500,37 @@ final class PlanDrawingController: ObservableObject {
 
     // MARK: - Helpers
 
+    private struct ComputedWallEnd {
+        var end: PlanPoint
+        var joinedWallId: String?
+        var length: Double
+        var angleDegrees: Double
+        var guides: [SnapGuide]
+    }
+
     private func computeWallEndSnap(
         start: PlanPoint,
         proposedEnd: PlanPoint,
         chainStart: PlanPoint?,
         walls: [WallGeometryInput],
         settings: SnapSettings
-    ) -> WallEndSnap {
+    ) -> ComputedWallEnd {
         if settings.enabled, let chainStart,
            hypot(proposedEnd.x - chainStart.x, proposedEnd.y - chainStart.y) <= settings.thresholdCm {
             let dx = chainStart.x - start.x
             let dy = chainStart.y - start.y
             let len = hypot(dx, dy)
             let deg = atan2(-dy, dx) * 180.0 / .pi
-            return WallEndSnap(end: chainStart, joinedWallId: nil, length: len, angleDegrees: deg, guides: [])
+            return ComputedWallEnd(end: chainStart, joinedWallId: nil, length: len, angleDegrees: deg, guides: [])
         }
-        return PlanSnapping.snapWallEnd(start: start, proposedEnd: proposedEnd, walls: walls, settings: settings)
+        let snap = PlanSnapping.snapWallEnd(start: start, proposedEnd: proposedEnd, walls: walls, settings: settings)
+        return ComputedWallEnd(
+            end: snap.end,
+            joinedWallId: snap.joinedWallId,
+            length: snap.length,
+            angleDegrees: snap.angleDegrees,
+            guides: snap.guides
+        )
     }
 
     private func findEndpointMatch(near point: PlanPoint, in walls: [HomeWall]) -> String? {

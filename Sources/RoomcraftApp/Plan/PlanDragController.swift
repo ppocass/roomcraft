@@ -574,7 +574,7 @@ final class PlanDragController: ObservableObject {
                 let label = ids.count == 1 ? "Dupliquer et déplacer meuble" : "Dupliquer et déplacer \(ids.count) meubles"
                 Task {
                     do {
-                        let newIdsBox = SendableBox<[String]>([])
+                        let newIdsBox = PlanResultBox<[String]>([])
                         let changed = try await store.session.apply(label) { doc in
                             let newIds = try doc.duplicateElements(ids, dx: dx, dy: dy)
                             if ids.count == 1, let newId = newIds.first, let orig = primaryOriginal {
@@ -899,7 +899,7 @@ final class PlanDragController: ObservableObject {
 
         Task {
             do {
-                let idsBox = SendableBox<[String]>([])
+                let idsBox = PlanResultBox<[String]>([])
                 let changed = try await store.session.apply("Coller") { doc in
                     let ids = try doc.pasteFragment(xml, dx: offset, dy: offset, level: levelId)
                     idsBox.set(ids)
@@ -930,7 +930,7 @@ final class PlanDragController: ObservableObject {
         guard !ids.isEmpty else { return }
         Task {
             do {
-                let idsBox = SendableBox<[String]>([])
+                let idsBox = PlanResultBox<[String]>([])
                 let changed = try await store.session.apply("Dupliquer") { doc in
                     let newIds = try doc.duplicateElements(ids, dx: 20.0, dy: 20.0)
                     idsBox.set(newIds)

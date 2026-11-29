@@ -135,7 +135,7 @@ struct PendingLabelPlacement: Identifiable, Equatable {
     var screenPoint: CGPoint
 }
 
-final class SendableBox<T: Sendable>: @unchecked Sendable {
+final class PlanResultBox<T: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var storage: T
 
