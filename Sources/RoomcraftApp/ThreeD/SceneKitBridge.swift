@@ -304,6 +304,18 @@ enum SceneKitBridge {
         return nil
     }
 
+    static func snapshotProvider(for scnView: SCNView) -> () -> NSImage? {
+        { [weak scnView] in
+            MainActor.assumeIsolated {
+                UncheckedImageBox(image: scnView?.snapshot())
+            }.image
+        }
+    }
+
+    private struct UncheckedImageBox: @unchecked Sendable {
+        let image: NSImage?
+    }
+
     private static func makeGeometry(from part: ScenePart, images: [String: NSImage]) -> SCNGeometry? {
         let mesh = part.mesh
         guard !mesh.positions.isEmpty, !mesh.indices.isEmpty else { return nil }

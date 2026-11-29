@@ -276,11 +276,7 @@ private struct WalkSCNRepresentable: NSViewRepresentable {
             coordinator?.hudState.isMouseCaptured = captured
         }
 
-        store.snapshotProviders[.walk] = { [weak scnView] in
-            MainActor.assumeIsolated {
-                scnView?.snapshot()
-            }
-        }
+        store.snapshotProviders[.walk] = SceneKitBridge.snapshotProvider(for: scnView)
 
         coordinator.scheduleRebuild(document: store.document, snapshot: store.snapshot, revision: store.revision)
         return scnView
@@ -289,11 +285,7 @@ private struct WalkSCNRepresentable: NSViewRepresentable {
     func updateNSView(_ scnView: WalkSCNView, context: Context) {
         let coordinator = context.coordinator
         coordinator.store = store
-        store.snapshotProviders[.walk] = { [weak scnView] in
-            MainActor.assumeIsolated {
-                scnView?.snapshot()
-            }
-        }
+        store.snapshotProviders[.walk] = SceneKitBridge.snapshotProvider(for: scnView)
 
         if coordinator.lastScheduledRevision != store.revision {
             coordinator.scheduleRebuild(document: store.document, snapshot: store.snapshot, revision: store.revision)

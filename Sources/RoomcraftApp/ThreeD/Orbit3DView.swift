@@ -170,11 +170,7 @@ private struct OrbitSCNRepresentable: NSViewRepresentable {
             coordinator?.handleClick(at: point, additive: shift)
         }
 
-        store.snapshotProviders[.orbit] = { [weak scnView] in
-            MainActor.assumeIsolated {
-                scnView?.snapshot()
-            }
-        }
+        store.snapshotProviders[.orbit] = SceneKitBridge.snapshotProvider(for: scnView)
 
         coordinator.syncDisplayOptions(
             showCeilings: showCeilings,
@@ -189,11 +185,7 @@ private struct OrbitSCNRepresentable: NSViewRepresentable {
     func updateNSView(_ scnView: OrbitSCNView, context: Context) {
         let coordinator = context.coordinator
         coordinator.store = store
-        store.snapshotProviders[.orbit] = { [weak scnView] in
-            MainActor.assumeIsolated {
-                scnView?.snapshot()
-            }
-        }
+        store.snapshotProviders[.orbit] = SceneKitBridge.snapshotProvider(for: scnView)
 
         if coordinator.lastScheduledRevision != store.revision {
             coordinator.scheduleRebuild(document: store.document, snapshot: store.snapshot, revision: store.revision)
