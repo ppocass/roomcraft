@@ -27,6 +27,7 @@ enum View3DMode: String, CaseIterable, Identifiable, Sendable {
 @MainActor
 final class OrbitCameraController {
     static let transitionDuration: TimeInterval = 0.5
+    static let centerDuration: TimeInterval = 0.4
     static let minAerialPitch: Double = 5.0 * .pi / 180.0
     static let maxAerialPitch: Double = 89.0 * .pi / 180.0
     static let minDistance: Double = 30.0
@@ -38,6 +39,8 @@ final class OrbitCameraController {
     weak var scnView: SCNView?
     weak var cameraNode: SCNNode?
     weak var directionalNode: SCNNode?
+    weak var contentHost: SCNNode?
+    var groundElevation: Double = 0.0
 
     // Aerial spherical orbit state
     private(set) var aerialTarget = Vec3(x: 0, y: 0, z: 0)
@@ -57,6 +60,16 @@ final class OrbitCameraController {
 
     private var sceneBounds: SceneBuildPayload.Bounds?
     private var lastBoundsCenter = Vec3(x: 0, y: 0, z: 0)
+
+    private var maxAerialDistance: Double {
+        guard let s = sceneBounds?.size else { return 10_000.0 }
+        return max(1_500.0, 5.0 * max(s.x, s.z))
+    }
+
+    private var maxOrthoScaleLimit: Double {
+        guard let s = sceneBounds?.size else { return Self.maxOrthoScale }
+        return max(1_500.0, 2.5 * max(s.x, max(s.y, s.z)))
+    }
 
     func frameInitialBounds(_ bounds: SceneBuildPayload.Bounds, mode: View3DMode, viewSize: CGSize) {
         sceneBounds = bounds
@@ -140,8 +153,12 @@ final class OrbitCameraController {
         applyModePose(newMode, animated: true)
     }
 
-    func applyModePose(_ mode: View3DMode, animated: Bool) {
+    func applyModePose(_ mode: View3DMode, animated: Bool, duration: TimeInterval = OrbitCameraController.transitionDuration) {
         guard mode != .walk, let cameraNode, let camera = cameraNode.camera else { return }
+
+        if !animated {
+            cameraNode.removeAllAnimations()
+        }
 
         let commitPose = {
             switch mode {
@@ -177,7 +194,7 @@ final class OrbitCameraController {
 
         if animated {
             SCNTransaction.begin()
-            SCNTransaction.animationDuration = Self.transitionDuration
+            SCNTransaction.animationDuration = duration
             SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             commitPose()
             SCNTransaction.commit()
@@ -244,32 +261,219 @@ final class OrbitCameraController {
         let safeFactor = min(4.0, max(0.25, factor))
         switch mode {
         case .aerial:
-            aerialDistance = min(Self.maxDistance, max(Self.minDistance, aerialDistance / safeFactor))
+            aerialDistance = min(maxAerialDistance, max(Self.minDistance, aerialDistance / safeFactor))
             applyModePose(.aerial, animated: false)
         case .top:
-            topScale = min(Self.maxOrthoScale, max(Self.minOrthoScale, topScale / safeFactor))
+            topScale = min(maxOrthoScaleLimit, max(Self.minOrthoScale, topScale / safeFactor))
             applyModePose(.top, animated: false)
         case .front:
-            frontScale = min(Self.maxOrthoScale, max(Self.minOrthoScale, frontScale / safeFactor))
+            frontScale = min(maxOrthoScaleLimit, max(Self.minOrthoScale, frontScale / safeFactor))
             applyModePose(.front, animated: false)
         case .walk:
             break
         }
     }
 
-    func centerOn(worldPoint: Vec3, mode: View3DMode, animated: Bool) {
+    func zoom(mode: View3DMode, factor: Double, at viewPoint: CGPoint, viewSize: CGSize) {
+        guard mode != .walk, viewSize.width > 1, viewSize.height > 1 else {
+            zoom(mode: mode, factor: factor)
+            return
+        }
+        let safeFactor = min(4.0, max(0.25, factor))
+        guard abs(safeFactor - 1.0) > 1e-6 else { return }
+
+        let ndcX = (2.0 * Double(viewPoint.x) / Double(viewSize.width)) - 1.0
+        let ndcY = (2.0 * Double(viewPoint.y) / Double(viewSize.height)) - 1.0
+        let aspect = max(0.25, Double(viewSize.width / viewSize.height))
+
+        switch mode {
+        case .aerial:
+            let cosP = cos(aerialPitch)
+            let sinP = sin(aerialPitch)
+            let sinY = sin(aerialYaw)
+            let cosY = cos(aerialYaw)
+
+            let camPos = Vec3(
+                x: aerialTarget.x + aerialDistance * cosP * sinY,
+                y: aerialTarget.y + aerialDistance * sinP,
+                z: aerialTarget.z + aerialDistance * cosP * cosY
+            )
+            let forward = Vec3(x: -cosP * sinY, y: -sinP, z: -cosP * cosY)
+            let right = Vec3(x: cosY, y: 0, z: -sinY)
+            let up = Vec3(x: -sinP * sinY, y: cosP, z: -sinP * cosY)
+
+            let vFovRad = Double(cameraNode?.camera?.fieldOfView ?? Self.aerialFOV) * .pi / 180.0
+            let halfH = tan(vFovRad * 0.5)
+            let halfW = halfH * aspect
+
+            let rawX = forward.x + right.x * (ndcX * halfW) + up.x * (ndcY * halfH)
+            let rawY = forward.y + right.y * (ndcX * halfW) + up.y * (ndcY * halfH)
+            let rawZ = forward.z + right.z * (ndcX * halfW) + up.z * (ndcY * halfH)
+            let rawLen = sqrt(rawX * rawX + rawY * rawY + rawZ * rawZ)
+            guard rawLen > 1e-8 else {
+                zoom(mode: .aerial, factor: safeFactor)
+                return
+            }
+            let rayDir = Vec3(x: rawX / rawLen, y: rawY / rawLen, z: rawZ / rawLen)
+
+            let maxDist = maxAerialDistance
+            var hitPoint: Vec3?
+            if let contentHost {
+                let maxRay = max(maxDist * 4.0, 20_000.0)
+                let p0 = SCNVector3(camPos.x, camPos.y, camPos.z)
+                let p1 = SCNVector3(
+                    camPos.x + rayDir.x * maxRay,
+                    camPos.y + rayDir.y * maxRay,
+                    camPos.z + rayDir.z * maxRay
+                )
+                let options: [String: Any] = [
+                    SCNHitTestOption.searchMode.rawValue: SCNHitTestSearchMode.closest.rawValue,
+                    SCNHitTestOption.ignoreHiddenNodes.rawValue: true
+                ]
+                if let hit = contentHost.hitTestWithSegment(from: p0, to: p1, options: options).first {
+                    let w = hit.worldCoordinates
+                    hitPoint = Vec3(x: Double(w.x), y: Double(w.y), z: Double(w.z))
+                }
+            }
+
+            if hitPoint == nil, abs(rayDir.y) > 1e-6 {
+                let t = (groundElevation - camPos.y) / rayDir.y
+                if t > 1.0 {
+                    hitPoint = Vec3(
+                        x: camPos.x + rayDir.x * t,
+                        y: groundElevation,
+                        z: camPos.z + rayDir.z * t
+                    )
+                }
+            }
+
+            let anchorRaw = hitPoint ?? Vec3(
+                x: camPos.x + rayDir.x * aerialDistance,
+                y: camPos.y + rayDir.y * aerialDistance,
+                z: camPos.z + rayDir.z * aerialDistance
+            )
+            let vx = anchorRaw.x - camPos.x
+            let vy = anchorRaw.y - camPos.y
+            let vz = anchorRaw.z - camPos.z
+            let hitDist = sqrt(vx * vx + vy * vy + vz * vz)
+            guard hitDist > 1e-4 else {
+                zoom(mode: .aerial, factor: safeFactor)
+                return
+            }
+            let effDist = min(hitDist, maxDist)
+            let anchor = Vec3(
+                x: camPos.x + (vx / hitDist) * effDist,
+                y: camPos.y + (vy / hitDist) * effDist,
+                z: camPos.z + (vz / hitDist) * effDist
+            )
+
+            let appliedFactor: Double
+            if safeFactor > 1.0 {
+                let maxByTarget = max(1.0, aerialDistance / Self.minDistance)
+                let maxByHit = max(1.0, effDist / Self.minDistance)
+                appliedFactor = min(safeFactor, min(maxByTarget, maxByHit))
+            } else {
+                let minByTarget = min(1.0, aerialDistance / maxDist)
+                appliedFactor = max(safeFactor, minByTarget)
+            }
+            guard abs(appliedFactor - 1.0) > 1e-6 else { return }
+
+            let alpha = 1.0 - 1.0 / appliedFactor
+            aerialTarget = Vec3(
+                x: aerialTarget.x + alpha * (anchor.x - aerialTarget.x),
+                y: aerialTarget.y + alpha * (anchor.y - aerialTarget.y),
+                z: aerialTarget.z + alpha * (anchor.z - aerialTarget.z)
+            )
+            aerialDistance = min(maxDist, max(Self.minDistance, aerialDistance / appliedFactor))
+            applyModePose(.aerial, animated: false)
+
+        case .top:
+            let oldScale = topScale
+            let newScale = min(maxOrthoScaleLimit, max(Self.minOrthoScale, oldScale / safeFactor))
+            let deltaScale = oldScale - newScale
+            guard abs(deltaScale) > 1e-6 else { return }
+            topTarget.x += ndcX * deltaScale * aspect
+            topTarget.z -= ndcY * deltaScale
+            topScale = newScale
+            applyModePose(.top, animated: false)
+
+        case .front:
+            let oldScale = frontScale
+            let newScale = min(maxOrthoScaleLimit, max(Self.minOrthoScale, oldScale / safeFactor))
+            let deltaScale = oldScale - newScale
+            guard abs(deltaScale) > 1e-6 else { return }
+            frontTarget.x += ndcX * deltaScale * aspect
+            frontTarget.y += ndcY * deltaScale
+            frontScale = newScale
+            applyModePose(.front, animated: false)
+
+        case .walk:
+            break
+        }
+    }
+
+    func centerOn(worldPoint: Vec3, mode: View3DMode, animated: Bool, duration: TimeInterval = OrbitCameraController.centerDuration) {
         switch mode {
         case .aerial:
             aerialTarget = worldPoint
-            applyModePose(.aerial, animated: animated)
+            applyModePose(.aerial, animated: animated, duration: duration)
         case .top:
             topTarget = worldPoint
-            applyModePose(.top, animated: animated)
+            applyModePose(.top, animated: animated, duration: duration)
         case .front:
             frontTarget = worldPoint
-            applyModePose(.front, animated: animated)
+            applyModePose(.front, animated: animated, duration: duration)
         case .walk:
             break
+        }
+    }
+
+    func resetView(mode: View3DMode, viewSize: CGSize, animated: Bool) {
+        let aspect = viewSize.height > 1 ? Double(viewSize.width / viewSize.height) : (4.0 / 3.0)
+        let safeAspect = max(0.25, aspect)
+
+        if let bounds = sceneBounds {
+            let c = bounds.center
+            let s = bounds.size
+            let diag = sqrt(s.x * s.x + s.y * s.y + s.z * s.z)
+            let radius = max(diag * 0.5, 200.0)
+            switch mode {
+            case .aerial:
+                aerialTarget = c
+                aerialDistance = radius * 2.1
+                aerialYaw = .pi * 0.25
+                aerialPitch = atan2(0.68, hypot(0.62, 0.62))
+            case .top:
+                topTarget = c
+                topElevation = bounds.max.y + max(2000.0, radius * 2.0)
+                topScale = max(120.0, max(s.z * 0.5, (s.x * 0.5) / safeAspect) * 1.15)
+            case .front:
+                frontTarget = c
+                frontDistanceZ = bounds.max.z + max(2000.0, radius * 2.0)
+                frontScale = max(120.0, max(s.y * 0.5, (s.x * 0.5) / safeAspect) * 1.15)
+            case .walk:
+                break
+            }
+        } else {
+            switch mode {
+            case .aerial:
+                aerialTarget = Vec3(x: 0, y: 0, z: 0)
+                aerialDistance = 800.0
+                aerialYaw = .pi * 0.25
+                aerialPitch = 40.0 * .pi / 180.0
+            case .top:
+                topTarget = Vec3(x: 0, y: 0, z: 0)
+                topScale = 500.0
+            case .front:
+                frontTarget = Vec3(x: 0, y: 125, z: 0)
+                frontScale = 400.0
+            case .walk:
+                break
+            }
+        }
+
+        if mode != .walk {
+            applyModePose(mode, animated: animated, duration: Self.centerDuration)
         }
     }
 

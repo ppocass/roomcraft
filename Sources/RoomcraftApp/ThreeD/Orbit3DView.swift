@@ -39,9 +39,15 @@ struct Orbit3DView: View {
                 store: store,
                 prefs: prefs,
                 mode: $mode,
-                showCeilings: showCeilings,
+                showCeilings: $showCeilings,
                 selectedLevelId: selectedLevelId,
-                bridge: bridge
+                bridge: bridge,
+                openPlanWindow: {
+                    openWindow(
+                        id: RoomcraftWindowKind.plan.rawValue,
+                        value: WindowTarget(storeId: store.id)
+                    )
+                }
             )
 
             if mode == .walk {
@@ -123,6 +129,42 @@ struct Orbit3DView: View {
                 selectedLevelId = nil
             }
         }
+        .focusedSceneValue(\.view3DActions, currentView3DActions)
+    }
+
+    private var currentView3DActions: View3DCommandActions {
+        let cameras = storedCameras
+        return View3DCommandActions(
+            currentMode: mode.rawValue,
+            setMode: { raw in
+                if let newMode = View3DMode(rawValue: raw) {
+                    mode = newMode
+                }
+            },
+            ceilingsVisible: showCeilings,
+            toggleCeilings: {
+                showCeilings.toggle()
+            },
+            viewpoints: cameras.map { (id: $0.id, name: $0.name) },
+            goToViewpoint: { id in
+                if let cam = storedCameras.first(where: { $0.id == id }) {
+                    goToStoredCamera(cam)
+                }
+            },
+            saveViewpoint: {
+                newViewpointName = "Point de vue \(storedCameras.count + 1)"
+                showSaveViewpointSheet = true
+            },
+            resetView: {
+                bridge.resetView(mode: mode)
+            },
+            zoomIn: {
+                bridge.zoomCenter(mode: mode, factor: 1.25)
+            },
+            zoomOut: {
+                bridge.zoomCenter(mode: mode, factor: 1.0 / 1.25)
+            }
+        )
     }
 
     private func goToStoredCamera(_ cam: StoredCamera) {
@@ -210,6 +252,28 @@ private final class Orbit3DBridge: ObservableObject {
         let viewSize = scnView?.bounds.size ?? CGSize(width: 800, height: 600)
         cameraController.applyStoredCamera(cam, viewSize: viewSize, animated: true)
     }
+
+    func resetView(mode: View3DMode) {
+        let viewSize = scnView?.bounds.size ?? CGSize(width: 800, height: 600)
+        cameraController.resetView(mode: mode, viewSize: viewSize, animated: true)
+    }
+
+    func zoomCenter(mode: View3DMode, factor: Double) {
+        cameraController.zoom(mode: mode, factor: factor)
+    }
+}
+
+@MainActor
+private final class OrbitMenuActionBox: NSObject {
+    let handler: @MainActor () -> Void
+
+    init(_ handler: @escaping @MainActor () -> Void) {
+        self.handler = handler
+    }
+
+    @objc func invoke(_ sender: Any?) {
+        handler()
+    }
 }
 
 private final class OrbitSCNView: SCNView {
@@ -220,12 +284,16 @@ private final class OrbitSCNView: SCNView {
     var onOrbitDrag: (@MainActor (Double, Double) -> Void)?
     var onPanDrag: (@MainActor (Double, Double, CGSize) -> Void)?
     var onZoomFactor: (@MainActor (Double) -> Void)?
+    var onZoomAtPoint: (@MainActor (Double, CGPoint, CGSize) -> Void)?
     var onRotateDegrees: (@MainActor (Double) -> Void)?
     var onClick: (@MainActor (CGPoint, Bool) -> Void)?
     var onDoubleClick: (@MainActor (CGPoint) -> Void)?
+    var onContextMenu: (@MainActor (CGPoint) -> NSMenu?)?
 
     private var mouseDownLocation: CGPoint?
     private var didDrag = false
+    private var rightMouseDownLocation: CGPoint?
+    private var rightDidDrag = false
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -260,6 +328,13 @@ private final class OrbitSCNView: SCNView {
             walkInput.handleMouseDown(in: self)
             return
         }
+        if event.modifierFlags.contains(.control) {
+            let viewPoint = convert(event.locationInWindow, from: nil)
+            if let menu = onContextMenu?(viewPoint) {
+                NSMenu.popUpContextMenu(menu, with: event, for: self)
+            }
+            return
+        }
         mouseDownLocation = event.locationInWindow
         didDrag = false
     }
@@ -269,17 +344,17 @@ private final class OrbitSCNView: SCNView {
             walkInput.handleMouseDeltaEvent(event)
             return
         }
-        if let start = mouseDownLocation {
+        if !didDrag {
+            guard let start = mouseDownLocation else { return }
             let cur = event.locationInWindow
-            if hypot(cur.x - start.x, cur.y - start.y) >= 4.0 {
-                didDrag = true
-            }
+            guard hypot(cur.x - start.x, cur.y - start.y) >= 3.0 else { return }
+            didDrag = true
         }
         let dx = Double(event.deltaX)
         let dy = Double(event.deltaY)
         switch activeMode {
         case .aerial:
-            if event.modifierFlags.contains(.option) {
+            if event.modifierFlags.contains(.shift) || event.modifierFlags.contains(.option) {
                 onPanDrag?(dx, dy, bounds.size)
             } else {
                 onOrbitDrag?(dx, dy)
@@ -304,8 +379,8 @@ private final class OrbitSCNView: SCNView {
         if event.clickCount >= 2 {
             onDoubleClick?(viewPoint)
         } else {
-            let shift = event.modifierFlags.contains(.shift)
-            onClick?(viewPoint, shift)
+            let additive = event.modifierFlags.contains(.shift) || event.modifierFlags.contains(.command)
+            onClick?(viewPoint, additive)
         }
     }
 
@@ -314,8 +389,8 @@ private final class OrbitSCNView: SCNView {
         if activeMode == .walk {
             return
         }
-        mouseDownLocation = event.locationInWindow
-        didDrag = false
+        rightMouseDownLocation = event.locationInWindow
+        rightDidDrag = false
     }
 
     override func rightMouseDragged(with event: NSEvent) {
@@ -323,8 +398,28 @@ private final class OrbitSCNView: SCNView {
             walkInput.handleMouseDeltaEvent(event)
             return
         }
-        didDrag = true
+        if !rightDidDrag {
+            guard let start = rightMouseDownLocation else { return }
+            let cur = event.locationInWindow
+            guard hypot(cur.x - start.x, cur.y - start.y) >= 3.0 else { return }
+            rightDidDrag = true
+        }
         onPanDrag?(Double(event.deltaX), Double(event.deltaY), bounds.size)
+    }
+
+    override func rightMouseUp(with event: NSEvent) {
+        if activeMode == .walk {
+            return
+        }
+        let wasDrag = rightDidDrag
+        rightMouseDownLocation = nil
+        rightDidDrag = false
+        guard !wasDrag else { return }
+
+        let viewPoint = convert(event.locationInWindow, from: nil)
+        if let menu = onContextMenu?(viewPoint) {
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
+        }
     }
 
     override func otherMouseDragged(with event: NSEvent) {
@@ -348,31 +443,47 @@ private final class OrbitSCNView: SCNView {
             return
         }
 
+        let prefs = AppPreferences.shared
+        let sens = max(0.1, prefs.zoomSensitivity)
+        let dx = Double(event.scrollingDeltaX)
+        let dy = Double(event.scrollingDeltaY)
+
         if event.hasPreciseScrollingDeltas {
-            let dx = Double(event.scrollingDeltaX)
-            let dy = Double(event.scrollingDeltaY)
-            switch activeMode {
-            case .aerial:
-                if event.modifierFlags.contains(.shift) {
+            if prefs.trackpadTwoFinger3D == "orbit" {
+                switch activeMode {
+                case .aerial:
+                    if event.modifierFlags.contains(.shift) {
+                        onPanDrag?(dx, dy, bounds.size)
+                    } else {
+                        onOrbitDrag?(dx, dy)
+                    }
+                case .top, .front:
                     onPanDrag?(dx, dy, bounds.size)
-                } else {
-                    onOrbitDrag?(dx, dy)
+                case .walk:
+                    break
                 }
-            case .top, .front:
-                onPanDrag?(dx, dy, bounds.size)
-            case .walk:
-                break
+            } else {
+                let delta = abs(dx) > abs(dy) ? dx : dy
+                guard abs(delta) > 1e-6 else { return }
+                let factor = exp(delta * 0.008 * sens)
+                let viewPoint = convert(event.locationInWindow, from: nil)
+                onZoomAtPoint?(factor, viewPoint, bounds.size)
             }
         } else {
-            let factor = exp(Double(event.scrollingDeltaY) * 0.08)
-            onZoomFactor?(factor)
+            let delta = abs(dx) > abs(dy) ? dx : dy
+            guard abs(delta) > 1e-6 else { return }
+            let factor = exp(delta * 0.08 * sens)
+            let viewPoint = convert(event.locationInWindow, from: nil)
+            onZoomAtPoint?(factor, viewPoint, bounds.size)
         }
     }
 
     override func magnify(with event: NSEvent) {
         guard activeMode != .walk else { return }
-        let factor = max(0.2, 1.0 + Double(event.magnification))
-        onZoomFactor?(factor)
+        let sens = max(0.1, AppPreferences.shared.zoomSensitivity)
+        let factor = max(0.25, min(4.0, 1.0 + Double(event.magnification) * sens))
+        let viewPoint = convert(event.locationInWindow, from: nil)
+        onZoomAtPoint?(factor, viewPoint, bounds.size)
     }
 
     override func rotate(with event: NSEvent) {
@@ -492,12 +603,20 @@ private struct OrbitSCNRepresentable: NSViewRepresentable {
     @ObservedObject var store: HomeStore
     @ObservedObject var prefs: AppPreferences
     @Binding var mode: View3DMode
-    var showCeilings: Bool
+    @Binding var showCeilings: Bool
     var selectedLevelId: String?
     let bridge: Orbit3DBridge
+    let openPlanWindow: @MainActor () -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(store: store, prefs: prefs, bridge: bridge, modeBinding: $mode)
+        Coordinator(
+            store: store,
+            prefs: prefs,
+            bridge: bridge,
+            modeBinding: $mode,
+            showCeilingsBinding: $showCeilings,
+            openPlanWindow: openPlanWindow
+        )
     }
 
     func makeNSView(context: Context) -> OrbitSCNView {
@@ -582,6 +701,7 @@ private struct OrbitSCNRepresentable: NSViewRepresentable {
         bridge.cameraController.scnView = scnView
         bridge.cameraController.cameraNode = orbitCameraNode
         bridge.cameraController.directionalNode = directionalNode
+        bridge.cameraController.contentHost = contentHost
 
         let walk = bridge.walkController
         walk.scnView = scnView
@@ -602,6 +722,9 @@ private struct OrbitSCNRepresentable: NSViewRepresentable {
         scnView.onZoomFactor = { [weak coordinator] factor in
             coordinator?.handleZoom(factor: factor)
         }
+        scnView.onZoomAtPoint = { [weak coordinator] factor, point, size in
+            coordinator?.handleZoom(factor: factor, at: point, viewSize: size)
+        }
         scnView.onRotateDegrees = { [weak coordinator] degrees in
             coordinator?.handleRotate(degrees: degrees)
         }
@@ -610,6 +733,9 @@ private struct OrbitSCNRepresentable: NSViewRepresentable {
         }
         scnView.onDoubleClick = { [weak coordinator] point in
             coordinator?.handleDoubleClick(at: point)
+        }
+        scnView.onContextMenu = { [weak coordinator] point in
+            coordinator?.buildContextMenu(at: point)
         }
 
         store.snapshotProviders[.orbit] = SceneKitBridge.snapshotProvider(for: scnView)
@@ -636,6 +762,8 @@ private struct OrbitSCNRepresentable: NSViewRepresentable {
         coordinator.store = store
         coordinator.prefs = prefs
         coordinator.modeBinding = $mode
+        coordinator.showCeilingsBinding = $showCeilings
+        coordinator.openPlanWindow = openPlanWindow
         bridge.scnView = scnView
         store.snapshotProviders[.orbit] = SceneKitBridge.snapshotProvider(for: scnView)
 
@@ -674,6 +802,8 @@ private struct OrbitSCNRepresentable: NSViewRepresentable {
         var prefs: AppPreferences
         let bridge: Orbit3DBridge
         var modeBinding: Binding<View3DMode>
+        var showCeilingsBinding: Binding<Bool>
+        var openPlanWindow: @MainActor () -> Void
 
         weak var scnView: OrbitSCNView?
         var orbitCameraNode: SCNNode?
@@ -698,11 +828,20 @@ private struct OrbitSCNRepresentable: NSViewRepresentable {
         private var lastAerialCenteredPref = false
         private var transitionGeneration = 0
 
-        init(store: HomeStore, prefs: AppPreferences, bridge: Orbit3DBridge, modeBinding: Binding<View3DMode>) {
+        init(
+            store: HomeStore,
+            prefs: AppPreferences,
+            bridge: Orbit3DBridge,
+            modeBinding: Binding<View3DMode>,
+            showCeilingsBinding: Binding<Bool>,
+            openPlanWindow: @escaping @MainActor () -> Void
+        ) {
             self.store = store
             self.prefs = prefs
             self.bridge = bridge
             self.modeBinding = modeBinding
+            self.showCeilingsBinding = showCeilingsBinding
+            self.openPlanWindow = openPlanWindow
             self.lastAerialCenteredPref = prefs.aerialCenteredOnSelection
         }
 
@@ -802,6 +941,11 @@ private struct OrbitSCNRepresentable: NSViewRepresentable {
             bridge.cameraController.zoom(mode: currentMode, factor: factor)
         }
 
+        func handleZoom(factor: Double, at point: CGPoint, viewSize: CGSize) {
+            guard currentMode != .walk else { return }
+            bridge.cameraController.zoom(mode: currentMode, factor: factor, at: point, viewSize: viewSize)
+        }
+
         func handleRotate(degrees: Double) {
             guard currentMode == .aerial else { return }
             bridge.cameraController.rotateYaw(degrees: degrees, sensitivity: prefs.orbitSensitivity)
@@ -830,7 +974,83 @@ private struct OrbitSCNRepresentable: NSViewRepresentable {
             store.selection = [hitElementId]
             lastCenteredSelection = [hitElementId]
             if let center = elementBoundsCenter(hitElementId) {
-                bridge.cameraController.centerOn(worldPoint: center, mode: currentMode, animated: true)
+                bridge.cameraController.centerOn(
+                    worldPoint: center,
+                    mode: currentMode,
+                    animated: true,
+                    duration: OrbitCameraController.centerDuration
+                )
+            }
+        }
+
+        func buildContextMenu(at point: CGPoint) -> NSMenu? {
+            guard currentMode != .walk else { return nil }
+            let menu = NSMenu()
+
+            func addItem(_ title: String, action: @escaping @MainActor () -> Void) {
+                let box = OrbitMenuActionBox(action)
+                let item = NSMenuItem(title: title, action: #selector(OrbitMenuActionBox.invoke(_:)), keyEquivalent: "")
+                item.target = box
+                item.representedObject = box
+                menu.addItem(item)
+            }
+
+            if let hit = hitTestElement(at: point) {
+                let elementId = hit.id
+                if !store.selection.contains(elementId) {
+                    store.selection = [elementId]
+                }
+
+                addItem("Modifier...") { [weak self] in
+                    self?.openPlanSelecting([elementId])
+                }
+
+                addItem("Supprimer") { [weak self] in
+                    guard let self else { return }
+                    let ids = self.store.selection.isEmpty ? [elementId] : Array(self.store.selection)
+                    self.store.apply("Supprimer") { doc in
+                        try doc.deleteElements(ids)
+                    }
+                }
+
+                menu.addItem(.separator())
+
+                addItem("Centrer la vue ici") { [weak self] in
+                    guard let self else { return }
+                    self.bridge.cameraController.centerOn(
+                        worldPoint: hit.worldPoint,
+                        mode: self.currentMode,
+                        animated: true,
+                        duration: OrbitCameraController.centerDuration
+                    )
+                }
+
+                addItem("Sélectionner dans le plan") { [weak self] in
+                    guard let self else { return }
+                    let targetIds = self.store.selection.isEmpty ? [elementId] : self.store.selection
+                    self.openPlanSelecting(targetIds)
+                }
+            } else {
+                addItem("Réinitialiser la vue") { [weak self] in
+                    guard let self else { return }
+                    self.bridge.resetView(mode: self.currentMode)
+                }
+
+                let ceilingTitle = currentShowCeilings ? "Masquer les plafonds" : "Afficher les plafonds"
+                addItem(ceilingTitle) { [weak self] in
+                    self?.showCeilingsBinding.wrappedValue.toggle()
+                }
+            }
+
+            return menu
+        }
+
+        private func openPlanSelecting(_ ids: Set<String>) {
+            store.selection = ids
+            if let planWindow = AppCoordinator.shared.window(for: store.id, kind: .plan) {
+                planWindow.makeKeyAndOrderFront(nil)
+            } else {
+                openPlanWindow()
             }
         }
 
@@ -936,6 +1156,7 @@ private struct OrbitSCNRepresentable: NSViewRepresentable {
             builtScene = built
 
             floorNode?.position.y = CGFloat(built.minFloorElevation - 0.5)
+            bridge.cameraController.groundElevation = built.minFloorElevation
 
             let resetSpawn = pendingResetWalkSpawn
             pendingResetWalkSpawn = false
@@ -982,16 +1203,24 @@ private struct OrbitSCNRepresentable: NSViewRepresentable {
         }
 
         private func hitTestElementId(at point: CGPoint) -> String? {
+            hitTestElement(at: point)?.id
+        }
+
+        private func hitTestElement(at point: CGPoint) -> (id: String, worldPoint: Vec3)? {
             guard let scnView, let builtScene else { return nil }
             let options: [SCNHitTestOption: Any] = [
-                .searchMode: SCNHitTestSearchMode.closest.rawValue,
+                .searchMode: SCNHitTestSearchMode.all.rawValue,
                 .ignoreHiddenNodes: true
             ]
             let hits = scnView.hitTest(point, options: options)
             let knownIds = Set(builtScene.elementNodes.keys)
-            return hits.lazy
-                .compactMap { SceneKitBridge.elementId(forHitNode: $0.node, knownIds: knownIds) }
-                .first
+            for hit in hits {
+                if let id = SceneKitBridge.elementId(forHitNode: hit.node, knownIds: knownIds) {
+                    let w = hit.worldCoordinates
+                    return (id, Vec3(x: Double(w.x), y: Double(w.y), z: Double(w.z)))
+                }
+            }
+            return nil
         }
 
         private func elementBoundsCenter(_ id: String) -> Vec3? {
