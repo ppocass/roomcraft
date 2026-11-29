@@ -286,8 +286,7 @@ private struct BaseboardEditorSection: View {
                         heightText = PlanFormatters.numberField(bb.height)
                         return
                     }
-                    var updated = bb
-                    updated.height = val
+                    let updated = HomeBaseboard(thickness: bb.thickness, height: val, color: bb.color, texture: bb.texture)
                     store.apply("Modifier plinthe \(sideLabel)") { doc in
                         try doc.setBaseboard(wallId: wallId, side: side, updated)
                     }
@@ -298,8 +297,7 @@ private struct BaseboardEditorSection: View {
                         thicknessText = PlanFormatters.numberField(bb.thickness)
                         return
                     }
-                    var updated = bb
-                    updated.thickness = val
+                    let updated = HomeBaseboard(thickness: val, height: bb.height, color: bb.color, texture: bb.texture)
                     store.apply("Modifier plinthe \(sideLabel)") { doc in
                         try doc.setBaseboard(wallId: wallId, side: side, updated)
                     }
@@ -317,8 +315,7 @@ private struct BaseboardEditorSection: View {
                             set: { newColor in
                                 let argb = PlanFormatters.argb(from: newColor)
                                 guard argb != bb.color else { return }
-                                var updated = bb
-                                updated.color = argb
+                                let updated = HomeBaseboard(thickness: bb.thickness, height: bb.height, color: argb, texture: bb.texture)
                                 store.apply("Couleur plinthe \(sideLabel)") { doc in
                                     try doc.setBaseboard(wallId: wallId, side: side, updated)
                                 }
