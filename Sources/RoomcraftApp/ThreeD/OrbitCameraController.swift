@@ -21,6 +21,15 @@ enum View3DMode: String, CaseIterable, Identifiable, Sendable {
         case .walk: return "Visite"
         }
     }
+
+    var shortcutHint: String {
+        switch self {
+        case .aerial: return "1"
+        case .top: return "2"
+        case .front: return "3"
+        case .walk: return "4"
+        }
+    }
 }
 
 /// Manages camera state, gestures, framing, and 0.5 s animated transitions for Aerial / Top / Front 3D modes.

@@ -400,6 +400,7 @@ final class WalkRenderDelegate: NSObject, SCNSceneRendererDelegate, @unchecked S
     private let onAimChanged: @Sendable (String?) -> Void
     private let onMotionStateChanged: (@Sendable (Bool, Bool) -> Void)?
     private let lock = NSLock()
+    private let sceneLock = NSLock()
     private var lastReportedAimId: String?
     private var lastReportedFlying: Bool = false
     private var lastReportedSprinting: Bool = false
@@ -414,7 +415,18 @@ final class WalkRenderDelegate: NSObject, SCNSceneRendererDelegate, @unchecked S
         self.onMotionStateChanged = onMotionStateChanged
     }
 
+    /// Serializes scene graph swaps against the SceneKit render callback so hitTest never reads a mutating tree.
+    @MainActor
+    func withSceneLock(_ body: @MainActor () -> Void) {
+        sceneLock.lock()
+        defer { sceneLock.unlock() }
+        body()
+    }
+
     func renderer(_ renderer: any SCNSceneRenderer, updateAtTime time: TimeInterval) {
+        guard sceneLock.try() else { return }
+        defer { sceneLock.unlock() }
+
         let frame = simulation.step(at: time)
 
         if let cameraNode = renderer.pointOfView {

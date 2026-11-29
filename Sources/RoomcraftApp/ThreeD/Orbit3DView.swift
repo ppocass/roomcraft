@@ -57,13 +57,20 @@ struct Orbit3DView: View {
         .frame(minWidth: 800, minHeight: 600)
         .toolbar {
             ToolbarItemGroup(placement: .automatic) {
-                Picker("Mode", selection: $mode) {
+                ControlGroup {
                     ForEach(View3DMode.allCases) { viewMode in
-                        Text(viewMode.title).tag(viewMode)
+                        Toggle(viewMode.title, isOn: Binding(
+                            get: { mode == viewMode },
+                            set: { isOn in
+                                if isOn || mode == viewMode {
+                                    mode = viewMode
+                                }
+                            }
+                        ))
+                        .toggleStyle(.button)
+                        .help("Vue \(viewMode.title) \(viewMode.shortcutHint)")
                     }
                 }
-                .pickerStyle(.segmented)
-                .frame(minWidth: 260)
 
                 if sortedLevels.count > 1 {
                     Picker("Niveau", selection: $selectedLevelId) {
@@ -74,10 +81,12 @@ struct Orbit3DView: View {
                         }
                     }
                     .frame(minWidth: 140)
+                    .help("Choisir le niveau actif")
                 }
 
                 Toggle("Plafonds", isOn: $showCeilings)
                     .toggleStyle(.button)
+                    .help("Afficher ou masquer les plafonds")
 
                 Menu("Points de vue") {
                     Button("Enregistrer ce point de vue…") {
@@ -107,6 +116,7 @@ struct Orbit3DView: View {
                         }
                     }
                 }
+                .help("Enregistrer ou rappeler un point de vue")
 
                 Button("Promenade") {
                     openWindow(
@@ -114,6 +124,7 @@ struct Orbit3DView: View {
                         value: WindowTarget(storeId: store.id)
                     )
                 }
+                .help("Ouvrir la promenade (Cmd 3)")
             }
         }
         .sheet(isPresented: $showSaveViewpointSheet) {
@@ -286,14 +297,20 @@ private final class OrbitSCNView: SCNView {
     var onZoomFactor: (@MainActor (Double) -> Void)?
     var onZoomAtPoint: (@MainActor (Double, CGPoint, CGSize) -> Void)?
     var onRotateDegrees: (@MainActor (Double) -> Void)?
+    var onResetView: (@MainActor () -> Void)?
     var onClick: (@MainActor (CGPoint, Bool) -> Void)?
     var onDoubleClick: (@MainActor (CGPoint) -> Void)?
+    var onEscape: (@MainActor () -> Void)?
+    var onDelete: (@MainActor () -> Void)?
+    var onMouseMoved: (@MainActor (CGPoint) -> Void)?
+    var onMouseExited: (@MainActor () -> Void)?
     var onContextMenu: (@MainActor (CGPoint) -> NSMenu?)?
 
     private var mouseDownLocation: CGPoint?
     private var didDrag = false
     private var rightMouseDownLocation: CGPoint?
     private var rightDidDrag = false
+    private var hoverTrackingArea: NSTrackingArea?
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -308,6 +325,10 @@ private final class OrbitSCNView: SCNView {
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow == nil {
             walkInput.detach(from: self)
+            if let hoverTrackingArea {
+                removeTrackingArea(hoverTrackingArea)
+                self.hoverTrackingArea = nil
+            }
         }
         super.viewWillMove(toWindow: newWindow)
     }
@@ -320,6 +341,17 @@ private final class OrbitSCNView: SCNView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         walkInput.updateTrackingArea(in: self)
+        if let hoverTrackingArea {
+            removeTrackingArea(hoverTrackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -376,10 +408,10 @@ private final class OrbitSCNView: SCNView {
         guard !wasDrag else { return }
 
         let viewPoint = convert(event.locationInWindow, from: nil)
-        if event.clickCount >= 2 {
+        let additive = event.modifierFlags.contains(.shift) || event.modifierFlags.contains(.command)
+        if event.clickCount >= 2 && !additive {
             onDoubleClick?(viewPoint)
         } else {
-            let additive = event.modifierFlags.contains(.shift) || event.modifierFlags.contains(.command)
             onClick?(viewPoint, additive)
         }
     }
@@ -434,7 +466,17 @@ private final class OrbitSCNView: SCNView {
     override func mouseMoved(with event: NSEvent) {
         if activeMode == .walk {
             walkInput.handleMouseDeltaEvent(event)
+            return
         }
+        let viewPoint = convert(event.locationInWindow, from: nil)
+        onMouseMoved?(viewPoint)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if activeMode != .walk {
+            onMouseExited?()
+        }
+        super.mouseExited(with: event)
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -491,6 +533,36 @@ private final class OrbitSCNView: SCNView {
         onRotateDegrees?(Double(event.rotation))
     }
 
+    /// Cmd 0 / Cmd + / Cmd - while the 3D view has the keyboard. `performKeyEquivalent` runs BEFORE the menu bar, so
+    /// the 3D window wins these over the Plan menu entries (which are the only ones bound to them). Shift is allowed
+    /// because Cmd + on most layouts arrives as Cmd Shift =, and Cmd 0 as Cmd Shift vp on AZERTY numpad-less keyboards.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard activeMode != .walk, !(window?.firstResponder is NSText) else {
+            return super.performKeyEquivalent(with: event)
+        }
+        let mods = event.modifierFlags.intersection([.command, .control, .option])
+        guard mods == .command else {
+            return super.performKeyEquivalent(with: event)
+        }
+
+        let plain = event.charactersIgnoringModifiers
+        let typed = event.characters
+
+        if plain == "+" || plain == "=" || typed?.contains("+") == true || event.keyCode == 69 {
+            onZoomFactor?(1.25)
+            return true
+        }
+        if plain == "-" || plain == "_" || typed?.contains("-") == true || event.keyCode == 78 {
+            onZoomFactor?(1.0 / 1.25)
+            return true
+        }
+        if plain == "0" || typed?.contains("0") == true || event.keyCode == 29 || event.keyCode == 82 {
+            onResetView?()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
     override func keyDown(with event: NSEvent) {
         if let shortcutMode = modeForShortcutEvent(event) {
             onModeShortcut?(shortcutMode)
@@ -502,6 +574,20 @@ private final class OrbitSCNView: SCNView {
                 super.keyDown(with: event)
             }
             return
+        }
+
+        let mods = event.modifierFlags.intersection([.command, .control, .option])
+        if mods.isEmpty {
+            switch event.keyCode {
+            case 53: // Escape
+                onEscape?()
+                return
+            case 51, 117: // Backspace / Forward Delete
+                onDelete?()
+                return
+            default:
+                break
+            }
         }
 
         switch event.keyCode {
@@ -728,11 +814,26 @@ private struct OrbitSCNRepresentable: NSViewRepresentable {
         scnView.onRotateDegrees = { [weak coordinator] degrees in
             coordinator?.handleRotate(degrees: degrees)
         }
+        scnView.onResetView = { [weak coordinator] in
+            coordinator?.handleResetView()
+        }
         scnView.onClick = { [weak coordinator] point, shift in
             coordinator?.handleClick(at: point, additive: shift)
         }
         scnView.onDoubleClick = { [weak coordinator] point in
             coordinator?.handleDoubleClick(at: point)
+        }
+        scnView.onEscape = { [weak coordinator] in
+            coordinator?.handleEscape()
+        }
+        scnView.onDelete = { [weak coordinator] in
+            coordinator?.handleDelete()
+        }
+        scnView.onMouseMoved = { [weak coordinator] point in
+            coordinator?.handleMouseMoved(at: point)
+        }
+        scnView.onMouseExited = { [weak coordinator] in
+            coordinator?.handleMouseExited()
         }
         scnView.onContextMenu = { [weak coordinator] point in
             coordinator?.buildContextMenu(at: point)
@@ -824,6 +925,7 @@ private struct OrbitSCNRepresentable: NSViewRepresentable {
         private var currentShowCeilings = false
         private var currentLevelId: String?
         private var currentSelection: Set<String> = []
+        private var hoveredElementId: String?
         private var lastCenteredSelection: Set<String> = []
         private var lastAerialCenteredPref = false
         private var transitionGeneration = 0
@@ -951,6 +1053,48 @@ private struct OrbitSCNRepresentable: NSViewRepresentable {
             bridge.cameraController.rotateYaw(degrees: degrees, sensitivity: prefs.orbitSensitivity)
         }
 
+        func handleResetView() {
+            guard currentMode != .walk else { return }
+            bridge.resetView(mode: currentMode)
+        }
+
+        func handleEscape() {
+            guard currentMode != .walk else { return }
+            if !store.selection.isEmpty {
+                store.selection = []
+            }
+        }
+
+        func handleDelete() {
+            guard currentMode != .walk else { return }
+            let ids = Array(store.selection)
+            guard !ids.isEmpty else { return }
+            store.selection = []
+            store.apply("Supprimer") { doc in
+                try doc.deleteElements(ids)
+            }
+        }
+
+        /// Hover highlight (light accent emission) and pointing-hand cursor outside Visite. Only re-applies the scene
+        /// state when the hovered element changes, so moving over one element costs one hit-test per update.
+        func handleMouseMoved(at point: CGPoint) {
+            guard currentMode != .walk else { return }
+            let nextHover = hitTestElementId(at: point)
+            guard hoveredElementId != nextHover else { return }
+            hoveredElementId = nextHover
+            (nextHover != nil ? NSCursor.pointingHand : NSCursor.arrow).set()
+            applyDisplayState()
+        }
+
+        func handleMouseExited() {
+            guard currentMode != .walk else { return }
+            NSCursor.arrow.set()
+            if hoveredElementId != nil {
+                hoveredElementId = nil
+                applyDisplayState()
+            }
+        }
+
         func handleClick(at point: CGPoint, additive: Bool) {
             guard let hitElementId = hitTestElementId(at: point) else {
                 if !additive {
@@ -1002,12 +1146,14 @@ private struct OrbitSCNRepresentable: NSViewRepresentable {
                 }
 
                 addItem("Modifier...") { [weak self] in
-                    self?.openPlanSelecting([elementId])
+                    guard let self else { return }
+                    self.requestPlanEdit(elementId)
                 }
 
                 addItem("Supprimer") { [weak self] in
                     guard let self else { return }
                     let ids = self.store.selection.isEmpty ? [elementId] : Array(self.store.selection)
+                    self.store.selection = []
                     self.store.apply("Supprimer") { doc in
                         try doc.deleteElements(ids)
                     }
@@ -1054,6 +1200,19 @@ private struct OrbitSCNRepresentable: NSViewRepresentable {
             }
         }
 
+        /// "Modifier..." : publishes the edit request, then opens / brings forward the Plan window of THIS document.
+        /// The Plan window consumes `store.editRequest` (on appear, or on change if it is already open) and opens
+        /// the "Modifier" sheet. "Sélectionner dans le plan" stays a pure selection request.
+        private func requestPlanEdit(_ elementId: String) {
+            store.selection = [elementId]
+            store.editRequest = elementId
+            if let planWindow = AppCoordinator.shared.window(for: store.id, kind: .plan) {
+                planWindow.makeKeyAndOrderFront(nil)
+            } else {
+                openPlanWindow()
+            }
+        }
+
         // MARK: - Mode transitions (0.5 s)
 
         private func handleModeTransition(from previous: View3DMode, to next: View3DMode) {
@@ -1086,6 +1245,11 @@ private struct OrbitSCNRepresentable: NSViewRepresentable {
             }
 
             if next == .walk {
+                if hoveredElementId != nil {
+                    hoveredElementId = nil
+                    applyDisplayState()
+                }
+                NSCursor.arrow.set()
                 scnView.walkInput.clearMovementKeys()
                 bridge.walkController.syncPreferences(prefs)
                 let (eye, forward) = bridge.walkController.simulation.currentEyeAndForward()
@@ -1149,18 +1313,37 @@ private struct OrbitSCNRepresentable: NSViewRepresentable {
 
         private func applyBuiltScene(_ built: BuiltScene, world: WalkCollisionWorld) {
             guard let contentHost else { return }
-            for child in contentHost.childNodes {
-                child.removeFromParentNode()
+            let wasPlaying = scnView?.isPlaying ?? false
+            if wasPlaying {
+                scnView?.isPlaying = false
             }
-            contentHost.addChildNode(built.rootNode)
-            builtScene = built
-
-            floorNode?.position.y = CGFloat(built.minFloorElevation - 0.5)
-            bridge.cameraController.groundElevation = built.minFloorElevation
 
             let resetSpawn = pendingResetWalkSpawn
             pendingResetWalkSpawn = false
-            bridge.walkController.applyBuiltScene(built, world: world, resetSpawn: resetSpawn)
+
+            let swapScene: @MainActor () -> Void = {
+                SCNTransaction.begin()
+                SCNTransaction.animationDuration = 0
+                for child in contentHost.childNodes {
+                    child.removeFromParentNode()
+                }
+                contentHost.addChildNode(built.rootNode)
+                self.floorNode?.position.y = CGFloat(built.minFloorElevation - 0.5)
+                self.bridge.walkController.applyBuiltScene(built, world: world, resetSpawn: resetSpawn)
+                SCNTransaction.commit()
+            }
+            if let delegate = bridge.walkController.renderDelegate {
+                delegate.withSceneLock(swapScene)
+            } else {
+                swapScene()
+            }
+
+            builtScene = built
+            if let hovered = hoveredElementId,
+               built.elementNodes[hovered] == nil && built.groupNodes[hovered] == nil {
+                hoveredElementId = nil
+            }
+            bridge.cameraController.groundElevation = built.minFloorElevation
 
             if let bounds = built.bounds {
                 let viewSize = scnView?.bounds.size ?? CGSize(width: 800, height: 600)
@@ -1175,6 +1358,9 @@ private struct OrbitSCNRepresentable: NSViewRepresentable {
             }
 
             applyDisplayState()
+            if wasPlaying, currentMode == .walk {
+                scnView?.isPlaying = true
+            }
         }
 
         private func applyDisplayState() {
@@ -1194,10 +1380,17 @@ private struct OrbitSCNRepresentable: NSViewRepresentable {
 
             let accent = NSColor.controlAccentColor
             for (elementId, materials) in builtScene.elementMaterials {
+                let groupPath = builtScene.pieceGroupPaths[elementId] ?? []
                 let isSelected = currentSelection.contains(elementId)
+                    || groupPath.contains(where: { currentSelection.contains($0) })
+                let isHovered = !isSelected && hoveredElementId.map { hoverId in
+                    hoverId == elementId || groupPath.contains(hoverId)
+                } ?? false
+                let intensity: CGFloat = isSelected ? 0.3 : (isHovered ? 0.12 : 0.0)
+                let color: NSColor = (isSelected || isHovered) ? accent : .black
                 for material in materials {
-                    material.emission.contents = isSelected ? accent : NSColor.black
-                    material.emission.intensity = isSelected ? 0.3 : 0.0
+                    material.emission.contents = color
+                    material.emission.intensity = intensity
                 }
             }
         }
@@ -1216,23 +1409,16 @@ private struct OrbitSCNRepresentable: NSViewRepresentable {
             let knownIds = Set(builtScene.elementNodes.keys)
             for hit in hits {
                 if let id = SceneKitBridge.elementId(forHitNode: hit.node, knownIds: knownIds) {
+                    let resolvedId = builtScene.pieceGroupPaths[id]?.first ?? id
                     let w = hit.worldCoordinates
-                    return (id, Vec3(x: Double(w.x), y: Double(w.y), z: Double(w.z)))
+                    return (resolvedId, Vec3(x: Double(w.x), y: Double(w.y), z: Double(w.z)))
                 }
             }
             return nil
         }
 
         private func elementBoundsCenter(_ id: String) -> Vec3? {
-            guard let node = builtScene?.elementNodes[id],
-                  let bounds = worldBoundingBox(of: node) else {
-                return nil
-            }
-            return Vec3(
-                x: (bounds.min.x + bounds.max.x) * 0.5,
-                y: (bounds.min.y + bounds.max.y) * 0.5,
-                z: (bounds.min.z + bounds.max.z) * 0.5
-            )
+            selectionBoundsCenter([id])
         }
 
         private func selectionBoundsCenter(_ ids: Set<String>) -> Vec3? {
@@ -1241,17 +1427,18 @@ private struct OrbitSCNRepresentable: NSViewRepresentable {
             var maxV = Vec3(x: -.infinity, y: -.infinity, z: -.infinity)
             var found = false
             for id in ids {
-                guard let node = builtScene.elementNodes[id],
-                      let box = worldBoundingBox(of: node) else {
-                    continue
+                for node in builtScene.nodes(for: id) {
+                    guard let box = worldBoundingBox(of: node) else {
+                        continue
+                    }
+                    found = true
+                    minV.x = min(minV.x, box.min.x)
+                    minV.y = min(minV.y, box.min.y)
+                    minV.z = min(minV.z, box.min.z)
+                    maxV.x = max(maxV.x, box.max.x)
+                    maxV.y = max(maxV.y, box.max.y)
+                    maxV.z = max(maxV.z, box.max.z)
                 }
-                found = true
-                minV.x = min(minV.x, box.min.x)
-                minV.y = min(minV.y, box.min.y)
-                minV.z = min(minV.z, box.min.z)
-                maxV.x = max(maxV.x, box.max.x)
-                maxV.y = max(maxV.y, box.max.y)
-                maxV.z = max(maxV.z, box.max.z)
             }
             guard found else { return nil }
             return Vec3(

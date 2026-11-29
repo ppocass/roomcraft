@@ -37,6 +37,8 @@ struct SceneBuildPayload: Sendable {
 final class BuiltScene {
     let rootNode: SCNNode
     let elementNodes: [String: SCNNode]
+    let groupNodes: [String: [SCNNode]]
+    let pieceGroupPaths: [String: [String]]
     let ceilingNodes: [SCNNode]
     let levelTaggedNodes: [(level: String?, node: SCNNode)]
     let elementMaterials: [String: [SCNMaterial]]
@@ -47,6 +49,8 @@ final class BuiltScene {
     init(
         rootNode: SCNNode,
         elementNodes: [String: SCNNode],
+        groupNodes: [String: [SCNNode]] = [:],
+        pieceGroupPaths: [String: [String]] = [:],
         ceilingNodes: [SCNNode],
         levelTaggedNodes: [(level: String?, node: SCNNode)],
         elementMaterials: [String: [SCNMaterial]],
@@ -56,12 +60,21 @@ final class BuiltScene {
     ) {
         self.rootNode = rootNode
         self.elementNodes = elementNodes
+        self.groupNodes = groupNodes
+        self.pieceGroupPaths = pieceGroupPaths
         self.ceilingNodes = ceilingNodes
         self.levelTaggedNodes = levelTaggedNodes
         self.elementMaterials = elementMaterials
         self.lightNodes = lightNodes
         self.bounds = bounds
         self.minFloorElevation = minFloorElevation
+    }
+
+    func nodes(for id: String) -> [SCNNode] {
+        if let node = elementNodes[id] {
+            return [node]
+        }
+        return groupNodes[id] ?? []
     }
 }
 
@@ -213,9 +226,22 @@ enum SceneKitBridge {
             }
         }
 
+        var groupNodes: [String: [SCNNode]] = [:]
+        var pieceGroupPaths: [String: [String]] = [:]
+        for piece in snapshot.pieces where !piece.groupPath.isEmpty {
+            pieceGroupPaths[piece.id] = piece.groupPath
+            if let node = elementNodes[piece.id] {
+                for groupId in piece.groupPath {
+                    groupNodes[groupId, default: []].append(node)
+                }
+            }
+        }
+
         return BuiltScene(
             rootNode: rootNode,
             elementNodes: elementNodes,
+            groupNodes: groupNodes,
+            pieceGroupPaths: pieceGroupPaths,
             ceilingNodes: ceilingNodes,
             levelTaggedNodes: levelTaggedNodes,
             elementMaterials: elementMaterials,

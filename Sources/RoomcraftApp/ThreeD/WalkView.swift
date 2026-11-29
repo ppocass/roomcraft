@@ -247,12 +247,29 @@ private struct WalkSCNRepresentable: NSViewRepresentable {
 
         private func applyBuiltScene(_ built: BuiltScene, world: WalkCollisionWorld) {
             guard let contentHost else { return }
-            for child in contentHost.childNodes {
-                child.removeFromParentNode()
+            let wasPlaying = scnView?.isPlaying ?? false
+            if wasPlaying {
+                scnView?.isPlaying = false
             }
-            contentHost.addChildNode(built.rootNode)
-            floorNode?.position.y = CGFloat(built.minFloorElevation - 0.5)
-            walkController.applyBuiltScene(built, world: world)
+            let swapScene: @MainActor () -> Void = {
+                SCNTransaction.begin()
+                SCNTransaction.animationDuration = 0
+                for child in contentHost.childNodes {
+                    child.removeFromParentNode()
+                }
+                contentHost.addChildNode(built.rootNode)
+                self.floorNode?.position.y = CGFloat(built.minFloorElevation - 0.5)
+                self.walkController.applyBuiltScene(built, world: world)
+                SCNTransaction.commit()
+            }
+            if let delegate = walkController.renderDelegate {
+                delegate.withSceneLock(swapScene)
+            } else {
+                swapScene()
+            }
+            if wasPlaying {
+                scnView?.isPlaying = true
+            }
         }
     }
 }
