@@ -38,7 +38,7 @@ public class Oracle {
 
   public static void main(String[] args) {
     if (args.length < 1) {
-      printErrorAndExit("Usage: Oracle <summary|make-fixtures> ...");
+      printErrorAndExit("Usage: Oracle <summary|make-fixtures|wall-points|make-fixture-f4> ...");
       return;
     }
 
@@ -47,6 +47,10 @@ public class Oracle {
       runSummary(args);
     } else if ("make-fixtures".equals(cmd)) {
       runMakeFixtures(args);
+    } else if ("wall-points".equals(cmd)) {
+      runWallPoints(args);
+    } else if ("make-fixture-f4".equals(cmd)) {
+      runMakeFixtureF4(args);
     } else {
       printErrorAndExit("Unknown command: " + cmd);
     }
@@ -136,6 +140,113 @@ public class Oracle {
     } catch (Exception ex) {
       printErrorAndExit(errorMessage(ex));
     }
+  }
+
+  private static void runWallPoints(String[] args) {
+    if (args.length != 2) {
+      printErrorAndExit("Usage: Oracle wall-points <file.sh3d>");
+      return;
+    }
+    String filePath = args[1];
+    try {
+      UserPreferences prefs = new DefaultUserPreferences();
+      HomeFileRecorder recorder = createGuiRecorder(prefs, true);
+      Home home;
+      try {
+        home = recorder.readHome(filePath);
+      } catch (DamagedHomeRecorderException ex) {
+        Home damagedHome = ex.getDamagedHome();
+        if (damagedHome != null) {
+          home = damagedHome;
+        } else {
+          printErrorAndExit(errorMessage(ex));
+          return;
+        }
+      }
+
+      StringBuilder sb = new StringBuilder();
+      sb.append("{");
+      boolean firstWall = true;
+      for (Wall w : home.getWalls()) {
+        if (!firstWall) sb.append(",");
+        firstWall = false;
+        sb.append(jsonString(w.getId())).append(":[");
+        float[][] pts = w.getPoints();
+        for (int i = 0; i < pts.length; i++) {
+          if (i > 0) sb.append(",");
+          sb.append("[").append(jsonFloat(pts[i][0])).append(",").append(jsonFloat(pts[i][1])).append("]");
+        }
+        sb.append("]");
+      }
+      sb.append("}");
+      System.out.println(sb.toString());
+    } catch (Exception ex) {
+      printErrorAndExit(errorMessage(ex));
+    }
+  }
+
+  private static void runMakeFixtureF4(String[] args) {
+    if (args.length != 2) {
+      printErrorAndExit("Usage: Oracle make-fixture-f4 <output-dir>");
+      return;
+    }
+    File outDir = new File(args[1]);
+    if (!outDir.exists() && !outDir.mkdirs()) {
+      printErrorAndExit("Could not create directory: " + outDir.getAbsolutePath());
+      return;
+    }
+    try {
+      UserPreferences prefs = new DefaultUserPreferences();
+      HomeFileRecorder recorder = createGuiRecorder(prefs, true);
+      Home f4 = buildF4();
+      recorder.writeHome(f4, new File(outDir, "f4-angles.sh3d").getAbsolutePath());
+    } catch (Exception ex) {
+      printErrorAndExit(errorMessage(ex));
+    }
+  }
+
+  private static Home buildF4() {
+    Home home = new Home(250f);
+    home.setName("f4");
+
+    Wall p1 = new Wall("wall-p1", 0f, 0f, 500f, 0f, 12f, 250f);
+    Wall p2 = new Wall("wall-p2", 500f, 0f, 650f, 250f, 12f, 250f);
+    Wall p3 = new Wall("wall-p3", 650f, 250f, 300f, 450f, 12f, 250f);
+    Wall p4 = new Wall("wall-p4", 300f, 450f, -100f, 250f, 12f, 250f);
+    Wall p5 = new Wall("wall-p5", -100f, 250f, 0f, 0f, 12f, 250f);
+    p1.setWallAtStart(p5); p1.setWallAtEnd(p2);
+    p2.setWallAtStart(p1); p2.setWallAtEnd(p3);
+    p3.setWallAtStart(p2); p3.setWallAtEnd(p4);
+    p4.setWallAtStart(p3); p4.setWallAtEnd(p5);
+    p5.setWallAtStart(p4); p5.setWallAtEnd(p1);
+
+    Wall arc = new Wall("wall-arc", 500f, 600f, 800f, 600f, 10f, 250f);
+    arc.setArcExtent((float) (Math.PI / 2.0));
+
+    Wall free = new Wall("wall-free", 900f, 0f, 900f, 400f, 20f, 250f);
+
+    Wall t1 = new Wall("wall-t1", 0f, 800f, 600f, 800f, 10f, 250f);
+    Wall t2 = new Wall("wall-t2", 300f, 800f, 300f, 1100f, 10f, 250f);
+    t2.setWallAtStart(t1);
+
+    Wall a1 = new Wall("wall-a1", 1000f, 800f, 1400f, 800f, 15f, 250f);
+    Wall a2 = new Wall("wall-a2", 1400f, 800f, 1000f, 850f, 15f, 250f);
+    a1.setWallAtEnd(a2);
+    a2.setWallAtStart(a1);
+
+    home.addWall(p1);
+    home.addWall(p2);
+    home.addWall(p3);
+    home.addWall(p4);
+    home.addWall(p5);
+    home.addWall(arc);
+    home.addWall(free);
+    home.addWall(t1);
+    home.addWall(t2);
+    home.addWall(a1);
+    home.addWall(a2);
+
+    return home;
   }
 
   private static List<Wall> addRectangleWalls(Home home, Level level) {
