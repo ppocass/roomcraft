@@ -15,6 +15,10 @@ usage:
   roomcraft export-obj <in.sh3d> <out.obj>         3D scene as OBJ + MTL (same name .mtl)
   roomcraft place-furniture <in> <out> <recipe.json> <x> <y> [angleDeg]   bake + place a custom piece
   roomcraft template <cabinet|table> <width> <height> <depth> > recipe.json
+  roomcraft add-walls <in> <out> [--closed] x1 y1 x2 y2 ...
+  roomcraft add-room-at <in> <out> <x> <y> [name]
+  roomcraft delete <in> <out> <id>...
+  roomcraft duplicate <in> <out> <dx> <dy> <id>...
 """
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data((message + "\n").utf8))
@@ -35,6 +39,8 @@ case "export-obj":
     SceneCommands.run(command, rest)
 case "place-furniture", "template":
     FurnitureCommands.run(command, rest)
+case "add-walls", "add-room-at", "delete", "duplicate":
+    EditCommands.run(command, rest)
 default:
     fail(usage)
 }
