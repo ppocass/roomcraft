@@ -304,12 +304,19 @@ enum SceneKitBridge {
         return nil
     }
 
+    @MainActor
     static func snapshotProvider(for scnView: SCNView) -> () -> NSImage? {
-        { [weak scnView] in
+        let box = WeakSCNViewBox(scnView)
+        return {
             MainActor.assumeIsolated {
-                UncheckedImageBox(image: scnView?.snapshot())
+                UncheckedImageBox(image: box.view?.snapshot())
             }.image
         }
+    }
+
+    private final class WeakSCNViewBox: @unchecked Sendable {
+        weak var view: SCNView?
+        init(_ view: SCNView) { self.view = view }
     }
 
     private struct UncheckedImageBox: @unchecked Sendable {
