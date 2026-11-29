@@ -9,187 +9,103 @@ import SwiftUI
 /// First-person walk view synchronized with HomeStore.
 struct WalkView: View {
     @ObservedObject var store: HomeStore
-    @StateObject private var hudState = WalkHUDState()
+    @ObservedObject private var prefs = AppPreferences.shared
+    @StateObject private var controller = WalkControllerHolder()
 
     var body: some View {
         ZStack {
-            WalkSCNRepresentable(store: store, hudState: hudState)
-            WalkHUDOverlay(hudState: hudState)
+            WalkSCNRepresentable(store: store, controller: controller.walk, prefs: prefs)
+            WalkHUDOverlay(hudState: controller.walk.hudState)
         }
         .frame(minWidth: 800, minHeight: 600)
     }
 }
 
 @MainActor
-final class WalkHUDState: ObservableObject {
-    @Published var promptText: String?
-    @Published var isMouseCaptured: Bool = false
-}
-
-/// Key codes independent of AZERTY/QWERTY keyboard layout.
-enum WalkKeyCode {
-    static let left: UInt16 = 0      // Q / A
-    static let backward: UInt16 = 1  // S
-    static let right: UInt16 = 2     // D
-    static let forward: UInt16 = 13  // Z / W
-    static let interact: UInt16 = 14 // E
-    static let jump: UInt16 = 49     // Space
-    static let escape: UInt16 = 53   // Escape
+private final class WalkControllerHolder: ObservableObject {
+    let walk = WalkController()
 }
 
 final class WalkSCNView: SCNView {
-    var onKeysChanged: (@MainActor (Set<UInt16>, Bool) -> Void)?
-    var onMouseDelta: (@MainActor (CGFloat, CGFloat) -> Void)?
-    var onInteract: (@MainActor () -> Void)?
-    var onCaptureChanged: (@MainActor (Bool) -> Void)?
-
-    private var pressedKeys: Set<UInt16> = []
-    private var isRunning: Bool = false
-    private var isMouseCaptured: Bool = false
-    private var trackingArea: NSTrackingArea?
-    private var resignObserver: NSObjectProtocol?
+    let input = WalkInputHandler()
 
     override var acceptsFirstResponder: Bool { true }
 
     override func becomeFirstResponder() -> Bool { true }
 
     override func resignFirstResponder() -> Bool {
-        releaseMouseCapture()
-        clearMovementKeys()
+        input.releaseMouseCapture()
+        input.clearMovementKeys()
         return super.resignFirstResponder()
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow == nil {
-            releaseMouseCapture()
-            clearMovementKeys()
-            if let resignObserver {
-                NotificationCenter.default.removeObserver(resignObserver)
-                self.resignObserver = nil
-            }
+            input.detach(from: self)
         }
         super.viewWillMove(toWindow: newWindow)
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if let window {
-            window.acceptsMouseMovedEvents = true
-            if let resignObserver {
-                NotificationCenter.default.removeObserver(resignObserver)
-            }
-            resignObserver = NotificationCenter.default.addObserver(
-                forName: NSWindow.didResignKeyNotification,
-                object: window,
-                queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.releaseMouseCapture()
-                    self?.clearMovementKeys()
-                }
-            }
-        }
+        input.attach(to: self, window: window)
     }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let trackingArea {
-            removeTrackingArea(trackingArea)
-        }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingArea = area
+        input.updateTrackingArea(in: self)
     }
 
     override func mouseDown(with event: NSEvent) {
-        window?.makeFirstResponder(self)
-        if !isMouseCaptured {
-            captureMouse()
-        }
+        input.handleMouseDown(in: self)
     }
 
     override func mouseMoved(with event: NSEvent) {
-        guard isMouseCaptured else { return }
-        onMouseDelta?(event.deltaX, event.deltaY)
+        input.handleMouseDeltaEvent(event)
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard isMouseCaptured else { return }
-        onMouseDelta?(event.deltaX, event.deltaY)
+        input.handleMouseDeltaEvent(event)
     }
 
     override func rightMouseDragged(with event: NSEvent) {
-        guard isMouseCaptured else { return }
-        onMouseDelta?(event.deltaX, event.deltaY)
+        input.handleMouseDeltaEvent(event)
     }
 
     override func otherMouseDragged(with event: NSEvent) {
-        guard isMouseCaptured else { return }
-        onMouseDelta?(event.deltaX, event.deltaY)
+        input.handleMouseDeltaEvent(event)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        input.handleScrollWheel(event)
     }
 
     override func keyDown(with event: NSEvent) {
-        let code = event.keyCode
-        if code == WalkKeyCode.escape {
-            releaseMouseCapture()
-            return
-        }
-        if code == WalkKeyCode.interact {
-            if !event.isARepeat {
-                onInteract?()
-            }
-            return
-        }
-        if !event.isARepeat {
-            pressedKeys.insert(code)
-            onKeysChanged?(pressedKeys, isRunning)
+        if !input.handleKeyDown(event) {
+            super.keyDown(with: event)
         }
     }
 
     override func keyUp(with event: NSEvent) {
-        pressedKeys.remove(event.keyCode)
-        onKeysChanged?(pressedKeys, isRunning)
+        input.handleKeyUp(event)
     }
 
     override func flagsChanged(with event: NSEvent) {
-        isRunning = event.modifierFlags.contains(.shift)
-        onKeysChanged?(pressedKeys, isRunning)
+        input.handleFlagsChanged(event)
     }
 
     func releaseMouseCapture() {
-        guard isMouseCaptured else { return }
-        isMouseCaptured = false
-        CGAssociateMouseAndMouseCursorPosition(1)
-        NSCursor.unhide()
-        onCaptureChanged?(false)
-    }
-
-    private func captureMouse() {
-        guard !isMouseCaptured else { return }
-        isMouseCaptured = true
-        CGAssociateMouseAndMouseCursorPosition(0)
-        NSCursor.hide()
-        onCaptureChanged?(true)
-    }
-
-    private func clearMovementKeys() {
-        pressedKeys.removeAll()
-        isRunning = false
-        onKeysChanged?(pressedKeys, false)
+        input.releaseMouseCapture()
     }
 }
 
 private struct WalkSCNRepresentable: NSViewRepresentable {
     @ObservedObject var store: HomeStore
-    @ObservedObject var hudState: WalkHUDState
+    let controller: WalkController
+    @ObservedObject var prefs: AppPreferences
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(store: store, hudState: hudState)
+        Coordinator(store: store, walkController: controller)
     }
 
     func makeNSView(context: Context) -> WalkSCNView {
@@ -255,26 +171,11 @@ private struct WalkSCNRepresentable: NSViewRepresentable {
         coordinator.floorNode = floorNode
         coordinator.contentHost = contentHost
 
-        let renderDelegate = WalkRenderDelegate(simulation: coordinator.simulation) { [weak coordinator] aimedId in
-            Task { @MainActor in
-                coordinator?.updateAimedElement(aimedId)
-            }
-        }
-        coordinator.renderDelegate = renderDelegate
-        scnView.delegate = renderDelegate
-
-        scnView.onKeysChanged = { [weak coordinator] keys, running in
-            coordinator?.simulation.setKeys(keys, isRunning: running)
-        }
-        scnView.onMouseDelta = { [weak coordinator] dx, dy in
-            coordinator?.simulation.applyMouseDelta(dx: Double(dx), dy: Double(dy))
-        }
-        scnView.onInteract = { [weak coordinator] in
-            coordinator?.interactWithAimedElement()
-        }
-        scnView.onCaptureChanged = { [weak coordinator] captured in
-            coordinator?.hudState.isMouseCaptured = captured
-        }
+        let walk = coordinator.walkController
+        walk.scnView = scnView
+        walk.syncPreferences(prefs)
+        walk.bind(to: scnView.input)
+        scnView.delegate = walk.makeRenderDelegate()
 
         store.snapshotProviders[.walk] = SceneKitBridge.snapshotProvider(for: scnView)
 
@@ -285,6 +186,7 @@ private struct WalkSCNRepresentable: NSViewRepresentable {
     func updateNSView(_ scnView: WalkSCNView, context: Context) {
         let coordinator = context.coordinator
         coordinator.store = store
+        coordinator.walkController.syncPreferences(prefs)
         store.snapshotProviders[.walk] = SceneKitBridge.snapshotProvider(for: scnView)
 
         if coordinator.lastScheduledRevision != store.revision {
@@ -303,30 +205,19 @@ private struct WalkSCNRepresentable: NSViewRepresentable {
 
     @MainActor
     final class Coordinator {
-        static let interactionMaxDistance: Double = 250.0
-        static let doorAnimationDuration: TimeInterval = 0.4
-        static let lightOnIntensity: CGFloat = 800
-
         var store: HomeStore
-        let hudState: WalkHUDState
-        let simulation = WalkSimulation()
+        let walkController: WalkController
 
         weak var scnView: WalkSCNView?
         var floorNode: SCNNode?
         var contentHost: SCNNode?
-        var renderDelegate: WalkRenderDelegate?
 
         var lastScheduledRevision: Int = -1
         private var buildTask: Task<Void, Never>?
-        private var builtScene: BuiltScene?
 
-        private var openDoorIds: Set<String> = []
-        private var litLightIds: Set<String> = []
-        private var aimedElementId: String?
-
-        init(store: HomeStore, hudState: WalkHUDState) {
+        init(store: HomeStore, walkController: WalkController) {
             self.store = store
-            self.hudState = hudState
+            self.walkController = walkController
         }
 
         func cancelBuild() {
@@ -354,191 +245,15 @@ private struct WalkSCNRepresentable: NSViewRepresentable {
             }
         }
 
-        func updateAimedElement(_ elementId: String?) {
-            aimedElementId = elementId
-            refreshPrompt()
-        }
-
-        func interactWithAimedElement() {
-            guard let scnView, let root = scnView.scene?.rootNode else { return }
-            let targetId = raycastInteractiveElement(in: root) ?? aimedElementId
-            guard let targetId, let kind = simulation.interactiveKind(for: targetId) else { return }
-
-            switch kind {
-            case .doorOrWindow:
-                let isNowOpen: Bool
-                if openDoorIds.contains(targetId) {
-                    openDoorIds.remove(targetId)
-                    isNowOpen = false
-                } else {
-                    openDoorIds.insert(targetId)
-                    isNowOpen = true
-                }
-                simulation.setOpenDoors(openDoorIds)
-
-                if let doorNode = builtScene?.elementNodes[targetId] {
-                    SCNTransaction.begin()
-                    SCNTransaction.animationDuration = Self.doorAnimationDuration
-                    SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                    doorNode.eulerAngles.y = isNowOpen ? (.pi * 0.5) : 0
-                    SCNTransaction.commit()
-                }
-
-            case .light:
-                let isNowLit: Bool
-                if litLightIds.contains(targetId) {
-                    litLightIds.remove(targetId)
-                    isNowLit = false
-                } else {
-                    litLightIds.insert(targetId)
-                    isNowLit = true
-                }
-                if let light = builtScene?.lightNodes[targetId]?.light {
-                    light.intensity = isNowLit ? Self.lightOnIntensity : 0
-                }
-            }
-
-            aimedElementId = targetId
-            refreshPrompt()
-        }
-
         private func applyBuiltScene(_ built: BuiltScene, world: WalkCollisionWorld) {
             guard let contentHost else { return }
             for child in contentHost.childNodes {
                 child.removeFromParentNode()
             }
             contentHost.addChildNode(built.rootNode)
-            builtScene = built
-
             floorNode?.position.y = CGFloat(built.minFloorElevation - 0.5)
-
-            let validIds = Set(world.interactiveKinds.keys)
-            openDoorIds = openDoorIds.intersection(validIds)
-            litLightIds = litLightIds.intersection(validIds)
-
-            for doorId in openDoorIds {
-                built.elementNodes[doorId]?.eulerAngles.y = .pi * 0.5
-            }
-            for lightId in litLightIds {
-                built.lightNodes[lightId]?.light?.intensity = Self.lightOnIntensity
-            }
-
-            simulation.updateWorld(world)
-            simulation.setOpenDoors(openDoorIds)
-            refreshPrompt()
+            walkController.applyBuiltScene(built, world: world)
         }
-
-        private func raycastInteractiveElement(in root: SCNNode) -> String? {
-            let (eye, forward) = simulation.currentEyeAndForward()
-            return SceneKitBridge.raycastInteractiveElement(
-                in: root,
-                eye: eye,
-                forward: forward,
-                maxDistance: Self.interactionMaxDistance,
-                knownIds: simulation.interactiveKeys()
-            )
-        }
-
-        private func refreshPrompt() {
-            guard let elementId = aimedElementId,
-                  let kind = simulation.interactiveKind(for: elementId) else {
-                hudState.promptText = nil
-                return
-            }
-            switch kind {
-            case .doorOrWindow:
-                hudState.promptText = openDoorIds.contains(elementId) ? "E : fermer" : "E : ouvrir"
-            case .light:
-                hudState.promptText = litLightIds.contains(elementId) ? "E : éteindre" : "E : allumer"
-            }
-        }
-    }
-}
-
-private final class WalkRenderDelegate: NSObject, SCNSceneRendererDelegate, @unchecked Sendable {
-    private let simulation: WalkSimulation
-    private let onAimChanged: @Sendable (String?) -> Void
-    private let lock = NSLock()
-    private var lastReportedAimId: String?
-
-    init(simulation: WalkSimulation, onAimChanged: @escaping @Sendable (String?) -> Void) {
-        self.simulation = simulation
-        self.onAimChanged = onAimChanged
-    }
-
-    func renderer(_ renderer: any SCNSceneRenderer, updateAtTime time: TimeInterval) {
-        let frame = simulation.step(at: time)
-
-        if let cameraNode = renderer.pointOfView {
-            cameraNode.eulerAngles = SCNVector3(CGFloat(frame.pitch), 0, 0)
-            if let yawNode = cameraNode.parent {
-                yawNode.position = SCNVector3(frame.eyePosition.x, frame.eyePosition.y, frame.eyePosition.z)
-                yawNode.eulerAngles = SCNVector3(0, CGFloat(frame.yaw), 0)
-            }
-        }
-
-        var hitId: String?
-        if let root = renderer.scene?.rootNode {
-            hitId = SceneKitBridge.raycastInteractiveElement(
-                in: root,
-                eye: frame.eyePosition,
-                forward: frame.forward,
-                maxDistance: 250.0,
-                knownIds: simulation.interactiveKeys()
-            )
-        }
-
-        lock.lock()
-        let changed = (hitId != lastReportedAimId)
-        if changed {
-            lastReportedAimId = hitId
-        }
-        lock.unlock()
-
-        if changed {
-            onAimChanged(hitId)
-        }
-    }
-}
-
-private struct WalkHUDOverlay: View {
-    @ObservedObject var hudState: WalkHUDState
-
-    var body: some View {
-        ZStack {
-            // Center crosshair
-            ZStack {
-                Rectangle()
-                    .fill(Color.white.opacity(0.9))
-                    .frame(width: 14, height: 2)
-                Rectangle()
-                    .fill(Color.white.opacity(0.9))
-                    .frame(width: 2, height: 14)
-            }
-            .shadow(color: .black.opacity(0.75), radius: 1.5)
-
-            if let prompt = hudState.promptText {
-                Text(prompt)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(Color.black.opacity(0.68), in: Capsule())
-                    .offset(y: 34)
-            }
-
-            VStack {
-                Spacer()
-                Text("ZQSD : se déplacer · Espace : sauter · Maj : courir · E : interagir · Échap : libérer la souris")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .background(Color.black.opacity(0.62), in: Capsule())
-                    .padding(.bottom, 16)
-            }
-        }
-        .allowsHitTesting(false)
     }
 }
 #endif

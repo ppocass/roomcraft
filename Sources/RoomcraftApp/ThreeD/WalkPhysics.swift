@@ -93,6 +93,7 @@ struct WalkCollisionWorld: Sendable {
     var roomFloors: [WalkRoomFloor]
     var interactiveKinds: [String: WalkInteractiveKind]
     var spawnPosition: Vec3
+    var spawnYaw: Double
 
     static let empty = WalkCollisionWorld(
         wallSpecs: [],
@@ -100,10 +101,11 @@ struct WalkCollisionWorld: Sendable {
         levelsSorted: [],
         roomFloors: [],
         interactiveKinds: [:],
-        spawnPosition: Vec3(x: 0, y: 0, z: 0)
+        spawnPosition: Vec3(x: 0, y: 0, z: 0),
+        spawnYaw: -.pi * 0.5
     )
 
-    static func build(from snapshot: HomeSnapshot) -> WalkCollisionWorld {
+    static func build(from snapshot: HomeSnapshot, targetLevelId: String? = nil) -> WalkCollisionWorld {
         let levelsById = Dictionary(uniqueKeysWithValues: snapshot.levels.map { ($0.id, $0) })
         let defaultWallHeight = snapshot.wallHeight ?? 250.0
 
@@ -213,7 +215,13 @@ struct WalkCollisionWorld: Sendable {
             outlines: outlines,
             pieces: snapshot.pieces,
             levelsById: levelsById,
-            levelsSorted: levelsSorted
+            levelsSorted: levelsSorted,
+            targetLevelId: targetLevelId
+        )
+        let spawnYaw = computeClearestYaw(
+            at: spawn,
+            wallSpecs: wallSpecs,
+            furnitureColliders: furnitureColliders
         )
 
         return WalkCollisionWorld(
@@ -222,7 +230,8 @@ struct WalkCollisionWorld: Sendable {
             levelsSorted: levelsSorted,
             roomFloors: roomFloors,
             interactiveKinds: interactiveKinds,
-            spawnPosition: spawn
+            spawnPosition: spawn,
+            spawnYaw: spawnYaw
         )
     }
 
@@ -268,11 +277,24 @@ struct WalkCollisionWorld: Sendable {
         outlines: [String: [PlanPoint]],
         pieces: [HomePiece],
         levelsById: [String: HomeLevel],
-        levelsSorted: [WalkLevelFloor]
+        levelsSorted: [WalkLevelFloor],
+        targetLevelId: String?
     ) -> Vec3 {
+        let validRooms = rooms.filter { $0.points.count >= 3 }
+        let levelRooms: [HomeRoom]
+        if let targetLevelId {
+            let matching = validRooms.filter { $0.level == targetLevelId }
+            levelRooms = matching.isEmpty ? validRooms : matching
+        } else if let firstLevelId = levelsSorted.first?.id {
+            let matching = validRooms.filter { $0.level == firstLevelId || $0.level == nil }
+            levelRooms = matching.isEmpty ? validRooms : matching
+        } else {
+            levelRooms = validRooms
+        }
+
         var largestRoom: HomeRoom?
         var maxArea = 0.0
-        for room in rooms where room.points.count >= 3 {
+        for room in levelRooms {
             let area = Polygon2D.area(room.points)
             if area > maxArea {
                 maxArea = area
@@ -308,11 +330,81 @@ struct WalkCollisionWorld: Sendable {
             if piece.y > maxY { maxY = piece.y }
         }
 
-        let startY = levelsSorted.first?.elevation ?? 0.0
+        let startY = targetLevelId.flatMap { levelsById[$0]?.elevation }
+            ?? levelsSorted.first?.elevation
+            ?? 0.0
         if hasPoint {
             return Vec3(x: (minX + maxX) * 0.5, y: startY, z: (minY + maxY) * 0.5)
         }
         return Vec3(x: 0, y: startY, z: 0)
+    }
+
+    /// Casts 8 horizontal rays around `spawn` and returns the yaw facing the longest unobstructed distance.
+    private static func computeClearestYaw(
+        at spawn: Vec3,
+        wallSpecs: [WalkWallSpec],
+        furnitureColliders: [WalkFurnitureCollider]
+    ) -> Double {
+        let bodyLow = spawn.y + 20.0
+        let bodyHigh = spawn.y + 170.0
+        let maxRay = 10_000.0
+
+        var segments: [(PlanPoint, PlanPoint)] = []
+        for spec in wallSpecs where spec.maxY > bodyLow && spec.minY < bodyHigh {
+            let pts = spec.fullOutline
+            guard pts.count >= 2 else { continue }
+            for i in 0..<pts.count {
+                segments.append((pts[i], pts[(i + 1) % pts.count]))
+            }
+        }
+        for box in furnitureColliders where box.maxY > bodyLow && box.minY < bodyHigh {
+            let c = box.center
+            let ux = box.uX
+            let uz = box.uZ
+            let hw = box.halfW
+            let hd = box.halfD
+            let corners = [
+                PlanPoint(x: c.x - ux.x * hw - uz.x * hd, y: c.y - ux.y * hw - uz.y * hd),
+                PlanPoint(x: c.x + ux.x * hw - uz.x * hd, y: c.y + ux.y * hw - uz.y * hd),
+                PlanPoint(x: c.x + ux.x * hw + uz.x * hd, y: c.y + ux.y * hw + uz.y * hd),
+                PlanPoint(x: c.x - ux.x * hw + uz.x * hd, y: c.y - ux.y * hw + uz.y * hd),
+            ]
+            for i in 0..<4 {
+                segments.append((corners[i], corners[(i + 1) % 4]))
+            }
+        }
+
+        let origin = PlanPoint(x: spawn.x, y: spawn.z)
+        var bestDist = -1.0
+        var bestDir = (dx: 1.0, dz: 0.0)
+
+        for i in 0..<8 {
+            let theta = Double(i) * .pi / 4.0
+            let dx = cos(theta)
+            let dz = sin(theta)
+            var minHit = maxRay
+
+            for (a, b) in segments {
+                let v1x = origin.x - a.x
+                let v1y = origin.y - a.y
+                let v2x = b.x - a.x
+                let v2y = b.y - a.y
+                let denom = dx * v2y - dz * v2x
+                guard abs(denom) > 1e-9 else { continue }
+                let t = (v2x * v1y - v2y * v1x) / denom
+                let u = (-v1x * dz + v1y * dx) / denom
+                if t > 1e-3 && u >= 0.0 && u <= 1.0 && t < minHit {
+                    minHit = t
+                }
+            }
+
+            if minHit > bestDist {
+                bestDist = minHit
+                bestDir = (dx, dz)
+            }
+        }
+
+        return atan2(-bestDir.dx, -bestDir.dz)
     }
 
     private static func polygonCentroid(_ points: [PlanPoint]) -> PlanPoint? {
@@ -474,19 +566,23 @@ struct WalkCollisionWorld: Sendable {
 
 /// Thread-safe first-person movement, collision, and gravity solver.
 final class WalkSimulation: @unchecked Sendable {
-    static let walkSpeed: Double = 140.0
-    static let runSpeed: Double = 300.0
+    static let defaultWalkSpeed: Double = 140.0
+    static let runMultiplier: Double = 2.2
     static let eyeHeight: Double = 165.0
     static let playerRadius: Double = 25.0
     static let gravity: Double = 980.0
     static let jumpVelocity: Double = 350.0
     static let maxPitch: Double = 85.0 * .pi / 180.0
-    static let mouseSensitivity: Double = 0.0028
+    static let baseMouseSensitivity: Double = 0.0028
 
     private let lock = NSLock()
     private var world: WalkCollisionWorld = .empty
     private var wallPolygons: [WalkPolygonCollider] = []
     private var openDoorIds: Set<String> = []
+
+    private var walkSpeed: Double = defaultWalkSpeed
+    private var mouseSensitivityFactor: Double = 1.0
+    private var invertMouseY: Bool = false
 
     private var pressedKeys: Set<UInt16> = []
     private var isRunning: Bool = false
@@ -494,19 +590,33 @@ final class WalkSimulation: @unchecked Sendable {
     private var pos = Vec3(x: 0, y: 0, z: 0)
     private var verticalVelocity: Double = 0
     private var isGrounded: Bool = true
-    private var yaw: Double = -.pi * 0.5 // Look toward +X
+    private var yaw: Double = -.pi * 0.5
     private var pitch: Double = 0
     private var lastTime: TimeInterval?
     private var hasInitializedSpawn: Bool = false
 
-    func updateWorld(_ newWorld: WalkCollisionWorld) {
+    func setPreferences(walkSpeed: Double, mouseLookSensitivity: Double, invertMouseLookY: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        self.walkSpeed = max(10.0, walkSpeed)
+        self.mouseSensitivityFactor = max(0.05, mouseLookSensitivity)
+        self.invertMouseY = invertMouseLookY
+    }
+
+    func resetTime() {
+        lock.lock()
+        defer { lock.unlock() }
+        lastTime = nil
+    }
+
+    func updateWorld(_ newWorld: WalkCollisionWorld, resetSpawn: Bool = false) {
         lock.lock()
         defer { lock.unlock() }
         world = newWorld
         wallPolygons = newWorld.activeWallPolygons(openDoorIds: openDoorIds)
-        if !hasInitializedSpawn {
+        if !hasInitializedSpawn || resetSpawn {
             pos = newWorld.spawnPosition
-            yaw = -.pi * 0.5
+            yaw = newWorld.spawnYaw
             pitch = 0
             verticalVelocity = 0
             isGrounded = true
@@ -531,8 +641,10 @@ final class WalkSimulation: @unchecked Sendable {
     func applyMouseDelta(dx: Double, dy: Double) {
         lock.lock()
         defer { lock.unlock() }
-        yaw -= dx * Self.mouseSensitivity
-        pitch = min(Self.maxPitch, max(-Self.maxPitch, pitch - dy * Self.mouseSensitivity))
+        let sens = Self.baseMouseSensitivity * mouseSensitivityFactor
+        let ySign = invertMouseY ? 1.0 : -1.0
+        yaw -= dx * sens
+        pitch = min(Self.maxPitch, max(-Self.maxPitch, pitch + ySign * dy * sens))
     }
 
     func interactiveKind(for elementId: String) -> WalkInteractiveKind? {
@@ -584,7 +696,7 @@ final class WalkSimulation: @unchecked Sendable {
         if dirLen > 1e-6 {
             dirX /= dirLen
             dirZ /= dirLen
-            let speed = isRunning ? Self.runSpeed : Self.walkSpeed
+            let speed = isRunning ? (walkSpeed * Self.runMultiplier) : walkSpeed
             let totalDx = dirX * speed * dt
             let totalDz = dirZ * speed * dt
             let moveDist = hypot(totalDx, totalDz)

@@ -156,13 +156,15 @@ struct FurnitureSceneView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> SCNView {
         let view = SCNView(frame: .zero)
-        view.backgroundColor = NSColor(white: 0.94, alpha: 1.0)
+        view.backgroundColor = .windowBackgroundColor
+        view.autoresizingMask = [.width, .height]
         view.allowsCameraControl = true
         view.defaultCameraController.interactionMode = .orbitTurntable
         view.antialiasingMode = .multisampling4X
         view.autoenablesDefaultLighting = false
 
         let scene = SCNScene()
+        scene.background.contents = NSColor.windowBackgroundColor
         setupEnvironment(in: scene, coordinator: context.coordinator)
         view.scene = scene
         view.pointOfView = context.coordinator.cameraNode
@@ -176,9 +178,14 @@ struct FurnitureSceneView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: SCNView, context: Context) {
+        nsView.backgroundColor = .windowBackgroundColor
         context.coordinator.onSelectPart = onSelectPart
         snapshotBridge.scnView = nsView
         context.coordinator.updateGeometry(preview: preview, selectedPartId: selectedPartId)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: SCNView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: CGSize(width: 400, height: 400))
     }
 
     private func setupEnvironment(in scene: SCNScene, coordinator: Coordinator) {
@@ -348,6 +355,7 @@ struct FurnitureCenterPreviewPane: View {
                 },
                 snapshotBridge: snapshotBridge
             )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             Text(dimensionHeader)
                 .font(.system(.callout, design: .monospaced).weight(.medium))
