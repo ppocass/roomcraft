@@ -240,11 +240,8 @@ final class CatalogStore: ObservableObject {
         var done = 0
         while done < todo.count, !bulkCancelled.contains(key) {
             let chunk = Array(todo[done..<min(done + 4, todo.count)])
-            await withTaskGroup(of: Void.self) { group in
-                for piece in chunk {
-                    group.addTask { @MainActor in _ = await self.download(piece) }
-                }
-            }
+            let tasks = chunk.map { piece in Task { await self.download(piece) } }
+            for task in tasks { _ = await task.value }
             done += chunk.count
             bulkProgress[key] = (done, todo.count)
         }

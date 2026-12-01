@@ -22,6 +22,7 @@ usage:
   roomcraft group <in> <out> <name> <id>...
   roomcraft ungroup <in> <out> <groupId>
   roomcraft move-piece-id <in> <out> <id> <x> <y> [angleDeg]
+  roomcraft set-background <in|-> <out> <image> <scaleCm> <x1> <y1> <x2> <y2> [xOrigin yOrigin [levelId]]
   roomcraft catalog-search <index.json> <query...>
   roomcraft catalog-place <index.json> <packages-dir> <in.sh3d|-> <out.sh3d> <catalogId|all:<library>>...
 """
@@ -46,6 +47,8 @@ case "place-furniture", "template":
     FurnitureCommands.run(command, rest)
 case "add-walls", "add-room-at", "delete", "duplicate", "group", "ungroup", "move-piece-id":
     EditCommands.run(command, rest)
+case "set-background":
+    BackgroundCommands.run(rest)
 case "catalog-search", "catalog-place":
     CatalogCommands.run(command, rest)
 default:

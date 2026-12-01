@@ -1,4 +1,5 @@
 #if os(macOS)
+import AppKit
 import SwiftUI
 import RoomcraftCore
 
@@ -17,6 +18,9 @@ struct PlanCanvasView: View {
     let dimensionOverrides: [String: PlanSegmentOverride]
     let dynamicDistances: DynamicWallDistances?
     let overlayPreview: PlanOverlayPreview
+    /// Piece id -> icon drawn inside the piece rectangle (SH3D "catalog icon" plan rendering).
+    var pieceImages: [String: NSImage] = [:]
+    var background: PlanBackgroundDrawing? = nil
 
     private static let gridMinorColor = Color(red: 0xEE / 255.0, green: 0xEE / 255.0, blue: 0xEE / 255.0)
     private static let gridMajorColor = Color(red: 0xDD / 255.0, green: 0xDD / 255.0, blue: 0xDD / 255.0)
@@ -32,6 +36,14 @@ struct PlanCanvasView: View {
             drawBackground(in: &context, size: size)
             if showGrid {
                 drawGrid(in: &context, size: size)
+            }
+            if let background {
+                let a = viewport.screenPoint(for: PlanPoint(x: background.worldRect.minX, y: background.worldRect.minY))
+                let b = viewport.screenPoint(for: PlanPoint(x: background.worldRect.maxX, y: background.worldRect.maxY))
+                var layer = context
+                layer.opacity = 0.5
+                layer.draw(layer.resolve(Image(nsImage: background.image)),
+                           in: CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y)))
             }
             drawRooms(in: &context)
             drawWalls(outlines: effectiveWallOutlines, in: &context)
@@ -241,7 +253,25 @@ struct PlanCanvasView: View {
                     )
                 }
 
-                if w > 40.0, let name = piece.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+                if let image = pieceImages[piece.id], w > 4.0, d > 4.0 {
+                    let imageSize = image.size
+                    let inner = rect.insetBy(dx: min(1.5, w / 6.0), dy: min(1.5, d / 6.0))
+                    let ratio = imageSize.width > 0 && imageSize.height > 0
+                        ? min(inner.width / imageSize.width, inner.height / imageSize.height) : 0
+                    if ratio > 0 {
+                        let fitted = CGSize(width: imageSize.width * ratio, height: imageSize.height * ratio)
+                        var iconLayer = layer
+                        if piece.modelMirrored { iconLayer.scaleBy(x: -1, y: 1) }
+                        iconLayer.draw(
+                            iconLayer.resolve(Image(nsImage: image)),
+                            in: CGRect(x: -fitted.width / 2, y: -fitted.height / 2,
+                                       width: fitted.width, height: fitted.height)
+                        )
+                    }
+                    if isSelected {
+                        layer.stroke(boxPath, with: .color(.accentColor), lineWidth: 2.0)
+                    }
+                } else if w > 40.0, let name = piece.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
                     let clipRect = rect.insetBy(dx: min(2.0, rect.width / 4.0), dy: min(1.0, rect.height / 4.0))
                     layer.clip(to: Path(clipRect))
                     let normAngle = piece.angle.truncatingRemainder(dividingBy: 2.0 * .pi)

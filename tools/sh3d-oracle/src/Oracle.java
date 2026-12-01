@@ -55,6 +55,8 @@ public class Oracle {
       runCatalogPlace(args);
     } else if ("catalog-export".equals(cmd)) {
       runCatalogExport(args);
+    } else if ("make-background".equals(cmd)) {
+      runMakeBackground(args);
     } else {
       printErrorAndExit("Unknown command: " + cmd);
     }
@@ -284,6 +286,23 @@ public class Oracle {
         out.write(json.toString().getBytes(StandardCharsets.UTF_8));
       }
       System.out.println("{\"ok\":true,\"pieces\":" + home.getFurniture().size() + "}");
+    } catch (Exception ex) {
+      printErrorAndExit(errorMessage(ex));
+    }
+  }
+
+  // make-background <image> <out.sh3d> : home with a background image (scale 500 cm between pixels (10,20) and
+  // (110,20), origin (30,40)) and a level "Etage" with its own background image, to learn the Home.xml form.
+  private static void runMakeBackground(String[] args) {
+    try {
+      Home home = new Home();
+      Content image = new URLContent(new File(args[1]).toURI().toURL());
+      home.setBackgroundImage(new com.eteks.sweethome3d.model.BackgroundImage(image, 500f, 10f, 20f, 110f, 20f, 30f, 40f));
+      Level level = new Level("Etage", 250, 12, 250);
+      home.addLevel(level);
+      level.setBackgroundImage(new com.eteks.sweethome3d.model.BackgroundImage(image, 300f, 0f, 0f, 50f, 0f, 0f, 0f, false));
+      createGuiRecorder(new DefaultUserPreferences(), true).writeHome(home, args[2]);
+      System.out.println("{\"ok\":true}");
     } catch (Exception ex) {
       printErrorAndExit(errorMessage(ex));
     }
@@ -587,8 +606,32 @@ public class Oracle {
     }
     sb.append("]");
 
+    sb.append(",\"backgroundImage\":").append(backgroundJson(home.getBackgroundImage()));
+    sb.append(",\"levelBackgroundImages\":[");
+    for (int i = 0; i < home.getLevels().size(); i++) {
+      sb.append(i == 0 ? "" : ",").append(backgroundJson(home.getLevels().get(i).getBackgroundImage()));
+    }
+    sb.append("]");
+
     sb.append("}");
     return sb.toString();
+  }
+
+  private static String backgroundJson(com.eteks.sweethome3d.model.BackgroundImage b) {
+    if (b == null) {
+      return "null";
+    }
+    int imageBytes = -1;
+    try (java.io.InputStream in = b.getImage().openStream()) {
+      imageBytes = in.readAllBytes().length;
+    } catch (IOException ex) {
+      imageBytes = -1;
+    }
+    return "{\"scaleDistance\":" + jsonFloat(b.getScaleDistance())
+        + ",\"xStart\":" + jsonFloat(b.getScaleDistanceXStart()) + ",\"yStart\":" + jsonFloat(b.getScaleDistanceYStart())
+        + ",\"xEnd\":" + jsonFloat(b.getScaleDistanceXEnd()) + ",\"yEnd\":" + jsonFloat(b.getScaleDistanceYEnd())
+        + ",\"xOrigin\":" + jsonFloat(b.getXOrigin()) + ",\"yOrigin\":" + jsonFloat(b.getYOrigin())
+        + ",\"visible\":" + b.isVisible() + ",\"imageBytes\":" + imageBytes + "}";
   }
 
   private static String jsonFloat(float v) {

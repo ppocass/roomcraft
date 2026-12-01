@@ -78,8 +78,39 @@ private final class PlanViewState: ObservableObject {
         dimensionLines: []
     )
 
-    func rebuildScene(from snapshot: HomeSnapshot, homeXML: XDocument) {
+    /// Piece id -> icon drawn on the plan. Images are decoded once per archive entry.
+    @Published var pieceImages: [String: NSImage] = [:]
+    /// Background image of the plan (scanned plan), nil when absent or hidden.
+    @Published var background: PlanBackgroundDrawing?
+    private var imageCache: [String: NSImage] = [:]
+
+    func rebuildScene(from snapshot: HomeSnapshot, homeXML: XDocument, archive: Sh3dArchive? = nil) {
         scene = LevelSceneData.build(from: snapshot, homeXML: homeXML, selectedLevelId: selectedLevelId)
+        if let archive {
+            var images: [String: NSImage] = [:]
+            for (id, path) in scene.pieceIconPaths {
+                if let cached = imageCache[path] {
+                    images[id] = cached
+                } else if let data = archive[path], let image = NSImage(data: data) {
+                    imageCache[path] = image
+                    images[id] = image
+                }
+            }
+            if let ghost = pieceImages["catalog-ghost"] { images["catalog-ghost"] = ghost }
+            pieceImages = images
+
+            if let spec = PlanBackgroundImage.find(in: homeXML, level: scene.selectedLevelId), spec.visible,
+               let image = imageCache[spec.image] ?? archive[spec.image].flatMap(NSImage.init(data:)) {
+                imageCache[spec.image] = image
+                let rep = image.representations.first
+                let pw = Double(rep?.pixelsWide ?? Int(image.size.width))
+                let ph = Double(rep?.pixelsHigh ?? Int(image.size.height))
+                let r = spec.planRect(pixelWidth: pw, pixelHeight: ph)
+                background = PlanBackgroundDrawing(image: image, worldRect: CGRect(x: r.x, y: r.y, width: r.width, height: r.height))
+            } else {
+                background = nil
+            }
+        }
         if selectedLevelId != scene.selectedLevelId {
             selectedLevelId = scene.selectedLevelId
         }
@@ -120,6 +151,7 @@ struct PlanEditorView: View {
     @AppStorage("catalog.panelVisible") private var isCatalogVisible = true
     /// Ghost of a catalog piece dragged over the plan.
     @State private var catalogGhost: HomePiece?
+    @State private var backgroundImport: PendingBackgroundImage?
     @State private var autoScrollTask: Task<Void, Never>?
     @State private var appActivationTick = 0
     /// NSPasteboard.changeCount at the last check: any copy in any window changes it, so "Coller" availability is
@@ -150,7 +182,7 @@ struct PlanEditorView: View {
     var body: some View {
         HStack(spacing: 0) {
             if isCatalogVisible {
-                CatalogPanelView(store: store) { piece in
+                PlanLeftPanel(store: store) { piece in
                     addCatalogPiece(piece)
                 }
                 Divider()
@@ -177,7 +209,7 @@ struct PlanEditorView: View {
                         get: { viewState.selectedLevelId ?? "" },
                         set: { next in
                             viewState.selectedLevelId = next.isEmpty ? nil : next
-                            viewState.rebuildScene(from: store.snapshot, homeXML: store.document.home)
+                            viewState.rebuildScene(from: store.snapshot, homeXML: store.document.home, archive: store.document.archive)
                             drawingController.resetAll()
                         }
                     )) {
@@ -250,6 +282,29 @@ struct PlanEditorView: View {
                 }
                 .help("Ouvrir l'éditeur de meuble (Cmd 4)")
 
+                Menu {
+                    Button("Importer une image de fond...") { chooseBackgroundImage() }
+                    let current = store.document.ownBackgroundImage(level: backgroundLevel)
+                    Button(current?.visible == false ? "Afficher l'image de fond" : "Masquer l'image de fond") {
+                        let level = backgroundLevel
+                        let visible = current?.visible == false
+                        store.applyDocument(visible ? "Afficher l'image de fond" : "Masquer l'image de fond") { doc in
+                            try doc.setBackgroundImageVisible(visible, level: level)
+                        }
+                    }
+                    .disabled(current == nil)
+                    Button("Supprimer l'image de fond") {
+                        let level = backgroundLevel
+                        store.applyDocument("Supprimer l'image de fond") { doc in
+                            try doc.removeBackgroundImage(level: level)
+                        }
+                    }
+                    .disabled(current == nil)
+                } label: {
+                    Label("Image de fond", systemImage: "photo")
+                }
+                .help("Mettre un plan scanné ou une photo sous le plan pour dessiner les murs par-dessus")
+
                 Button {
                     isInspectorVisible.toggle()
                 } label: {
@@ -260,7 +315,7 @@ struct PlanEditorView: View {
         }
         .focusedSceneValue(\.planActions, currentPlanActions)
         .onAppear {
-            viewState.rebuildScene(from: store.snapshot, homeXML: store.document.home)
+            viewState.rebuildScene(from: store.snapshot, homeXML: store.document.home, archive: store.document.archive)
             if viewState.canvasSize.width > 10, viewState.canvasSize.height > 10, !viewState.hasFittedInitially {
                 viewState.fitToPlan(size: viewState.canvasSize, markUserAdjusted: false)
             }
@@ -282,7 +337,7 @@ struct PlanEditorView: View {
         }
         .onChange(of: store.revision) { _, newRevision in
             dragController.handleRevisionChange(newRevision, store: store)
-            viewState.rebuildScene(from: store.snapshot, homeXML: store.document.home)
+            viewState.rebuildScene(from: store.snapshot, homeXML: store.document.home, archive: store.document.archive)
             if viewState.canvasSize.width > 10, viewState.canvasSize.height > 10, !viewState.hasFittedInitially {
                 viewState.fitToPlan(size: viewState.canvasSize, markUserAdjusted: false)
             }
@@ -303,6 +358,18 @@ struct PlanEditorView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeMainNotification)) { _ in
             // Another Plan window may have copied or pasted: recompute "Coller" from the real pasteboard.
             refreshPasteboardState()
+        }
+        .sheet(item: $backgroundImport) { pending in
+            BackgroundImageSheet(pending: pending) { spec in
+                backgroundImport = nil
+                guard let spec else { return }
+                let level = backgroundLevel
+                let data = pending.data
+                let fileName = pending.fileName
+                store.applyDocument("Image de fond") { doc in
+                    try doc.setBackgroundImage(data, fileName: fileName, spec, level: level)
+                }
+            }
         }
         .sheet(item: $viewState.editingElement) { element in
             PlanEditElementSheet(element: element, store: store) {
@@ -345,7 +412,9 @@ struct PlanEditorView: View {
                     labelOverrides: dragController.activeLabelOverrides,
                     dimensionOverrides: dragController.activeDimensionOverrides,
                     dynamicDistances: dragController.dynamicDistances,
-                    overlayPreview: combinedOverlayPreview
+                    overlayPreview: combinedOverlayPreview,
+                    pieceImages: viewState.pieceImages,
+                    background: viewState.background
                 )
 
                 PlanInteractionView(callbacks: interactionCallbacks)
@@ -632,6 +701,23 @@ struct PlanEditorView: View {
         )
     }
 
+    // MARK: - Background image
+
+    /// Level that receives the background image: the selected level when the home has levels.
+    private var backgroundLevel: String? {
+        viewState.scene.levels.isEmpty ? nil : viewState.selectedLevelId
+    }
+
+    private func chooseBackgroundImage() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.png, .jpeg, .tiff, .gif, .bmp, .heic]
+        panel.allowsMultipleSelection = false
+        panel.message = "Choisis l'image du plan (scan, photo, capture)"
+        guard panel.runModal() == .OK, let url = panel.url,
+              let data = try? Data(contentsOf: url), let image = NSImage(data: data) else { return }
+        backgroundImport = PendingBackgroundImage(data: data, fileName: url.lastPathComponent, image: image)
+    }
+
     // MARK: - Furniture catalog
 
     /// Where a catalog piece goes when dropped at `world`: magnetism against walls and other pieces
@@ -659,7 +745,11 @@ struct PlanEditorView: View {
     private func updateCatalogGhost(id: String?, screenPoint: CGPoint) {
         guard let id, let piece = CatalogStore.shared.piece(id) else {
             catalogGhost = nil
+            viewState.pieceImages["catalog-ghost"] = nil
             return
+        }
+        if catalogGhost == nil {
+            viewState.pieceImages["catalog-ghost"] = CatalogStore.shared.icon(for: piece)
         }
         let world = viewState.viewport.worldPoint(for: screenPoint)
         let placement = catalogPlacement(piece, at: world)
@@ -1096,7 +1186,7 @@ struct PlanEditorView: View {
         guard size.width > 10, size.height > 10 else { return }
         viewState.canvasSize = size
         if !viewState.hasBuiltScene {
-            viewState.rebuildScene(from: store.snapshot, homeXML: store.document.home)
+            viewState.rebuildScene(from: store.snapshot, homeXML: store.document.home, archive: store.document.archive)
         }
         if !viewState.hasFittedInitially || !viewState.hasUserAdjustedViewport {
             viewState.fitToPlan(size: size, markUserAdjusted: false)
@@ -1158,7 +1248,9 @@ struct PlanEditorView: View {
                 labelOverrides: [:],
                 dimensionOverrides: [:],
                 dynamicDistances: nil,
-                overlayPreview: PlanOverlayPreview()
+                overlayPreview: PlanOverlayPreview(),
+                pieceImages: viewState.pieceImages,
+                background: viewState.background
             )
             .frame(width: renderSize.width, height: renderSize.height)
 

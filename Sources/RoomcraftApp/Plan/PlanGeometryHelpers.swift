@@ -148,6 +148,8 @@ struct LevelSceneData: Sendable {
     var topLevelGroupIds: Set<String>
     var labels: [HomeLabel]
     var dimensionLines: [HomeDimensionLine]
+    /// Archive entry of the icon drawn on the plan for each piece id (planIcon, else catalog icon), like SH3D.
+    var pieceIconPaths: [String: String] = [:]
 
     func group(id: String) -> PlanGroup? {
         groups.first { $0.id == id }
@@ -239,6 +241,21 @@ struct LevelSceneData: Sendable {
         }
         let wallOutlines = WallGeometry.outlines(inputs)
 
+        var iconPaths: [String: String] = [:]
+        if let homeXML {
+            let visibleIds = Set(pieces.map(\.id))
+            func walk(_ el: XElement) {
+                for child in el.childElements {
+                    if let id = child.attribute("id"), visibleIds.contains(id),
+                       let path = child.attribute("planIcon") ?? child.attribute("icon") {
+                        iconPaths[id] = path
+                    }
+                    if child.name == "furnitureGroup" { walk(child) }
+                }
+            }
+            walk(homeXML.root)
+        }
+
         return LevelSceneData(
             levels: sortedLevels,
             selectedLevelId: effectiveLevelId,
@@ -249,7 +266,8 @@ struct LevelSceneData: Sendable {
             groups: groups,
             topLevelGroupIds: topLevelGroupIds,
             labels: labels,
-            dimensionLines: dimensionLines
+            dimensionLines: dimensionLines,
+            pieceIconPaths: iconPaths
         )
     }
 

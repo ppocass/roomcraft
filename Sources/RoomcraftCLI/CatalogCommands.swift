@@ -81,3 +81,28 @@ enum CatalogCommands {
         return try archive.data()
     }
 }
+
+/// roomcraft set-background <in.sh3d|-> <out.sh3d> <image> <scaleCm> <x1> <y1> <x2> <y2> [xOrigin yOrigin [levelId]]
+enum BackgroundCommands {
+    static func run(_ args: [String]) {
+        guard args.count >= 8, let scale = Double(args[3]), let x1 = Double(args[4]), let y1 = Double(args[5]),
+              let x2 = Double(args[6]), let y2 = Double(args[7]) else {
+            fail("usage: roomcraft set-background <in.sh3d|-> <out.sh3d> <image> <scaleCm> <x1> <y1> <x2> <y2> [xOrigin yOrigin [levelId]]")
+        }
+        do {
+            var doc = args[0] == "-"
+                ? try Sh3dDocument.open(data: CatalogCommands.emptyHome())
+                : try Sh3dDocument.open(url: URL(fileURLWithPath: args[0]))
+            let image = URL(fileURLWithPath: args[2])
+            let spec = PlanBackgroundImage(
+                image: "", scaleDistance: scale, start: PlanPoint(x: x1, y: y1), end: PlanPoint(x: x2, y: y2),
+                xOrigin: args.count > 8 ? Double(args[8]) ?? 0 : 0, yOrigin: args.count > 9 ? Double(args[9]) ?? 0 : 0)
+            try doc.setBackgroundImage(Data(contentsOf: image), fileName: image.lastPathComponent, spec,
+                                       level: args.count > 10 ? args[10] : nil)
+            try doc.save(to: URL(fileURLWithPath: args[1]))
+            print("{\"ok\":true}")
+        } catch {
+            fail("set-background: \(error)")
+        }
+    }
+}

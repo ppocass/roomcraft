@@ -44,7 +44,6 @@ struct CatalogPanelView: View {
                 footer
             }
         }
-        .frame(minWidth: 260, idealWidth: 310, maxWidth: 420)
         .background(Color(nsColor: .windowBackgroundColor))
         .sheet(isPresented: $showLibraries) {
             CatalogLibrariesSheet { showLibraries = false }
@@ -90,7 +89,7 @@ struct CatalogPanelView: View {
                     if !inHomeIds.isEmpty {
                         chip("Dans ce plan", .inHome, count: inHomeIds.count, systemImage: "house")
                     }
-                    ForEach(categories, id: \.name) { cat in
+                    ForEach(categories) { cat in
                         chip(cat.name, .category(cat.name), count: cat.count)
                     }
                 }
@@ -155,7 +154,7 @@ struct CatalogPanelView: View {
                     emptyState.padding(.top, 40)
                 } else {
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 10, pinnedViews: [.sectionHeaders]) {
-                        ForEach(sections, id: \.title) { section in
+                        ForEach(sections) { section in
                             Section {
                                 ForEach(section.pieces) { piece in
                                     tile(piece)
@@ -347,10 +346,23 @@ struct CatalogPanelView: View {
         return store.document.catalogIdsInHome
     }
 
-    private var categories: [(name: String, count: Int)] {
+    struct CategoryCount: Identifiable {
+        let name: String
+        let count: Int
+        var id: String { name }
+    }
+
+    struct ShelfSection: Identifiable {
+        let title: String
+        let pieces: [CatalogPiece]
+        var id: String { title }
+    }
+
+    private var categories: [CategoryCount] {
         var counts: [String: Int] = [:]
         for piece in catalog.pieces { counts[piece.category.fr, default: 0] += 1 }
-        return counts.map { ($0.key, $0.value) }.sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0 < $1.0 }
+        return counts.map { CategoryCount(name: $0.key, count: $0.value) }
+            .sorted { $0.count != $1.count ? $0.count > $1.count : $0.name < $1.name }
     }
 
     private var visiblePieces: [CatalogPiece] {
@@ -380,20 +392,21 @@ struct CatalogPanelView: View {
         return list
     }
 
-    private var sections: [(title: String, pieces: [CatalogPiece])] {
+    private var sections: [ShelfSection] {
         let list = visiblePieces
         let hasQuery = !query.trimmingCharacters(in: .whitespaces).isEmpty
-        if hasQuery { return [("Résultats", list)] }
+        if hasQuery { return [ShelfSection(title: "Résultats", pieces: list)] }
         switch shelf {
-        case .favorites: return [("Favoris", list)]
-        case .recents: return [("Récents", list)]
-        case .inHome: return [("Déjà dans ce plan", list)]
-        case .category(let name): return [(name, list)]
+        case .favorites: return [ShelfSection(title: "Favoris", pieces: list)]
+        case .recents: return [ShelfSection(title: "Récents", pieces: list)]
+        case .inHome: return [ShelfSection(title: "Déjà dans ce plan", pieces: list)]
+        case .category(let name): return [ShelfSection(title: name, pieces: list)]
         case .all:
             var byCategory: [String: [CatalogPiece]] = [:]
             for piece in list { byCategory[piece.category.fr, default: []].append(piece) }
-            let order = categories.map(\.name)
-            return order.compactMap { name in byCategory[name].map { (name, $0) } }
+            return categories.compactMap { cat in
+                byCategory[cat.name].map { ShelfSection(title: cat.name, pieces: $0) }
+            }
         }
     }
 
