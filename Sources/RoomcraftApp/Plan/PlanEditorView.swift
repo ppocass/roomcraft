@@ -117,6 +117,9 @@ struct PlanEditorView: View {
     @StateObject private var dragController = PlanDragController()
     @StateObject private var drawingController = PlanDrawingController()
     @State private var isInspectorVisible = true
+    @AppStorage("catalog.panelVisible") private var isCatalogVisible = true
+    /// Ghost of a catalog piece dragged over the plan.
+    @State private var catalogGhost: HomePiece?
     @State private var autoScrollTask: Task<Void, Never>?
     @State private var appActivationTick = 0
     /// NSPasteboard.changeCount at the last check: any copy in any window changes it, so "Coller" availability is
@@ -138,11 +141,20 @@ struct PlanEditorView: View {
             preview.valueBubble = bubble
         }
         preview.marqueeRect = dragController.marqueeWorldRect
+        if let catalogGhost {
+            preview.ghostPieces.append(catalogGhost)
+        }
         return preview
     }
 
     var body: some View {
         HStack(spacing: 0) {
+            if isCatalogVisible {
+                CatalogPanelView(store: store) { piece in
+                    addCatalogPiece(piece)
+                }
+                Divider()
+            }
             canvasArea
             if isInspectorVisible {
                 Divider()
@@ -152,6 +164,14 @@ struct PlanEditorView: View {
         .frame(minWidth: 800, minHeight: 600)
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
+                Button {
+                    isCatalogVisible.toggle()
+                } label: {
+                    Label("Meubles", systemImage: "sidebar.left")
+                }
+                .keyboardShortcut("l", modifiers: .command)
+                .help("Afficher ou masquer la bibliothèque de meubles (Cmd L)")
+
                 if viewState.scene.levels.count > 1 {
                     Picker("Niveau", selection: Binding(
                         get: { viewState.selectedLevelId ?? "" },
@@ -602,8 +622,86 @@ struct PlanEditorView: View {
             },
             buildContextMenu: { point in
                 buildContextMenu(at: point)
+            },
+            onCatalogDrag: { id, point in
+                updateCatalogGhost(id: id, screenPoint: point)
+            },
+            onCatalogDrop: { id, point in
+                dropCatalogPiece(id: id, screenPoint: point)
             }
         )
+    }
+
+    // MARK: - Furniture catalog
+
+    /// Where a catalog piece goes when dropped at `world`: magnetism against walls and other pieces
+    /// (a door or window dropped on a wall takes its direction and thickness), Cmd inverts the magnetism.
+    private func catalogPlacement(_ piece: CatalogPiece, at world: PlanPoint) -> (center: PlanPoint, angle: Double, depth: Double?) {
+        let magnetismActive = prefs.magnetism != NSEvent.modifierFlags.contains(.command)
+        let settings = SnapSettings(
+            enabled: magnetismActive,
+            pixelsPerCm: viewState.viewport.scale,
+            thresholdPixels: 10.0,
+            angleStepDegrees: 15.0
+        )
+        let isDoor = piece.kind == .doorOrWindow
+        let footprint = PieceFootprint(id: "catalog-drop", center: world, width: piece.width, depth: piece.depth,
+                                       angle: 0, isDoorOrWindow: isDoor)
+        let others = viewState.scene.pieces.map {
+            PieceFootprint(id: $0.id, center: PlanPoint(x: $0.x, y: $0.y), width: $0.width, depth: $0.depth,
+                           angle: $0.angle, isDoorOrWindow: $0.kind == .doorOrWindow)
+        }
+        let snap = PlanSnapping.snapPiece(footprint, proposedCenter: world, walls: viewState.scene.wallInputs,
+                                          others: others, settings: settings)
+        return (snap.center, snap.angle, snap.depth)
+    }
+
+    private func updateCatalogGhost(id: String?, screenPoint: CGPoint) {
+        guard let id, let piece = CatalogStore.shared.piece(id) else {
+            catalogGhost = nil
+            return
+        }
+        let world = viewState.viewport.worldPoint(for: screenPoint)
+        let placement = catalogPlacement(piece, at: world)
+        catalogGhost = HomePiece(
+            previewId: "catalog-ghost", kind: piece.homeKind, name: piece.name.fr,
+            x: placement.center.x, y: placement.center.y, angle: placement.angle,
+            width: piece.width, depth: placement.depth ?? piece.depth, height: piece.height,
+            elevation: piece.elevation, level: viewState.selectedLevelId
+        )
+    }
+
+    private func dropCatalogPiece(id: String, screenPoint: CGPoint) -> Bool {
+        catalogGhost = nil
+        guard let piece = CatalogStore.shared.piece(id) else { return false }
+        let world = viewState.viewport.worldPoint(for: screenPoint)
+        let placement = catalogPlacement(piece, at: world)
+        let level = viewState.selectedLevelId
+        Task {
+            await CatalogStore.shared.place(piece, in: store, x: placement.center.x, y: placement.center.y,
+                                            angle: placement.angle, depth: placement.depth, level: level)
+        }
+        return true
+    }
+
+    /// Double click / "Ajouter au plan": center of the selected room, else center of what the window shows.
+    private func addCatalogPiece(_ piece: CatalogPiece) {
+        var world: PlanPoint
+        if let room = viewState.scene.rooms.first(where: { store.selection.contains($0.id) }), room.points.count >= 3 {
+            world = FurniturePlacement.centroid(of: room.points)
+        } else if viewState.canvasSize.width > 10 {
+            world = viewState.viewport.worldPoint(
+                for: CGPoint(x: viewState.canvasSize.width / 2, y: viewState.canvasSize.height / 2))
+        } else {
+            let target = FurniturePlacement.targetPosition(snapshot: store.snapshot, selection: store.selection)
+            world = PlanPoint(x: target.x, y: target.y)
+        }
+        let placement = catalogPlacement(piece, at: world)
+        let level = viewState.selectedLevelId
+        Task {
+            await CatalogStore.shared.place(piece, in: store, x: placement.center.x, y: placement.center.y,
+                                            angle: placement.angle, depth: placement.depth, level: level)
+        }
     }
 
     private var editableRecipePieceId: String? {

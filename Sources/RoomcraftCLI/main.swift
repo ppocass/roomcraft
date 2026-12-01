@@ -22,6 +22,8 @@ usage:
   roomcraft group <in> <out> <name> <id>...
   roomcraft ungroup <in> <out> <groupId>
   roomcraft move-piece-id <in> <out> <id> <x> <y> [angleDeg]
+  roomcraft catalog-search <index.json> <query...>
+  roomcraft catalog-place <index.json> <packages-dir> <in.sh3d|-> <out.sh3d> <catalogId|all:<library>>...
 """
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data((message + "\n").utf8))
@@ -44,6 +46,8 @@ case "place-furniture", "template":
     FurnitureCommands.run(command, rest)
 case "add-walls", "add-room-at", "delete", "duplicate", "group", "ungroup", "move-piece-id":
     EditCommands.run(command, rest)
+case "catalog-search", "catalog-place":
+    CatalogCommands.run(command, rest)
 default:
     fail(usage)
 }

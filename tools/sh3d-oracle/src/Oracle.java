@@ -51,6 +51,10 @@ public class Oracle {
       runWallPoints(args);
     } else if ("make-fixture-f4".equals(cmd)) {
       runMakeFixtureF4(args);
+    } else if ("catalog-place".equals(cmd)) {
+      runCatalogPlace(args);
+    } else if ("catalog-export".equals(cmd)) {
+      runCatalogExport(args);
     } else {
       printErrorAndExit("Unknown command: " + cmd);
     }
@@ -180,6 +184,106 @@ public class Oracle {
       }
       sb.append("}");
       System.out.println(sb.toString());
+    } catch (Exception ex) {
+      printErrorAndExit(errorMessage(ex));
+    }
+  }
+
+  // catalog-place <library.sh3f|-> <out.sh3d> <catalogId>...
+  // Loads the default catalog plus an optional plug-in library, adds each requested catalog piece to an empty
+  // home the way the GUI does (HomeDoorOrWindow / HomeLight / HomePieceOfFurniture), saves it.
+  private static void runCatalogPlace(String[] args) {
+    if (args.length < 4) {
+      printErrorAndExit("Usage: Oracle catalog-place <library.sh3f|-> <out.sh3d> <catalogId>...");
+      return;
+    }
+    try {
+      com.eteks.sweethome3d.io.DefaultFurnitureCatalog catalog = "-".equals(args[1])
+          ? new com.eteks.sweethome3d.io.DefaultFurnitureCatalog()
+          : new com.eteks.sweethome3d.io.DefaultFurnitureCatalog(new URL[] {new File(args[1]).toURI().toURL()}, null);
+      Home home = new Home();
+      float x = 100;
+      StringBuilder found = new StringBuilder();
+      for (int i = 3; i < args.length; i++) {
+        CatalogPieceOfFurniture match = null;
+        for (com.eteks.sweethome3d.model.FurnitureCategory cat : catalog.getCategories()) {
+          for (CatalogPieceOfFurniture p : cat.getFurniture()) {
+            if (args[i].equals(p.getId())) {
+              match = p;
+            }
+          }
+        }
+        if (match == null) {
+          printErrorAndExit("Unknown catalog id: " + args[i]);
+          return;
+        }
+        HomePieceOfFurniture piece = new com.eteks.sweethome3d.viewcontroller.FurnitureController(
+            home, new DefaultUserPreferences(), null).createHomePieceOfFurniture(match);
+        piece.setX(x);
+        piece.setY(200);
+        x += 200;
+        home.addPieceOfFurniture(piece);
+        found.append(found.length() == 0 ? "" : ",").append(jsonString(match.getId()));
+      }
+      createGuiRecorder(new DefaultUserPreferences(), true).writeHome(home, args[2]);
+      System.out.println("{\"ok\":true,\"placed\":[" + found + "]}");
+    } catch (Exception ex) {
+      printErrorAndExit(errorMessage(ex));
+    }
+  }
+
+  // catalog-export <library.sh3f|-> <out.sh3d> <out.json>
+  // Places every piece of the catalog (default catalog with "-", else only the plug-in library) in one home,
+  // saved by the real recorder, and writes the localized catalog metadata (category, name, tags...) as JSON.
+  // tools/catalog-build turns the result into per-piece packages: SH3D itself decides every Home.xml attribute.
+  private static void runCatalogExport(String[] args) {
+    if (args.length != 4) {
+      printErrorAndExit("Usage: Oracle catalog-export <library.sh3f|-> <out.sh3d> <out.json>");
+      return;
+    }
+    try {
+      com.eteks.sweethome3d.io.DefaultFurnitureCatalog catalog = "-".equals(args[1])
+          ? new com.eteks.sweethome3d.io.DefaultFurnitureCatalog()
+          : new com.eteks.sweethome3d.io.DefaultFurnitureCatalog(new URL[] {new File(args[1]).toURI().toURL()}, null);
+      Home home = new Home();
+      com.eteks.sweethome3d.viewcontroller.FurnitureController controller =
+          new com.eteks.sweethome3d.viewcontroller.FurnitureController(home, new DefaultUserPreferences(), null);
+      StringBuilder json = new StringBuilder("[");
+      float x = 0;
+      for (com.eteks.sweethome3d.model.FurnitureCategory cat : catalog.getCategories()) {
+        for (CatalogPieceOfFurniture p : cat.getFurniture()) {
+          // Same factory as a drop from the catalog in the GUI (door, light, shelf unit or plain piece).
+          HomePieceOfFurniture piece = controller.createHomePieceOfFurniture(p);
+          piece.setX(x);
+          piece.setY(0);
+          x += 100;
+          home.addPieceOfFurniture(piece);
+          if (json.length() > 1) {
+            json.append(",\n");
+          }
+          StringBuilder tags = new StringBuilder();
+          if (p.getTags() != null) {
+            for (String t : p.getTags()) {
+              tags.append(tags.length() == 0 ? "" : ",").append(jsonString(t));
+            }
+          }
+          json.append("{\"id\":").append(jsonString(p.getId()))
+              .append(",\"name\":").append(jsonString(p.getName()))
+              .append(",\"category\":").append(jsonString(cat.getName()))
+              .append(",\"description\":").append(jsonString(p.getDescription() == null ? "" : p.getDescription()))
+              .append(",\"information\":").append(jsonString(p.getInformation() == null ? "" : p.getInformation()))
+              .append(",\"creator\":").append(jsonString(p.getCreator() == null ? "" : p.getCreator()))
+              .append(",\"license\":").append(jsonString(p.getLicense() == null ? "" : p.getLicense()))
+              .append(",\"creationDate\":").append(p.getCreationDate() == null ? "null" : p.getCreationDate().toString())
+              .append(",\"tags\":[").append(tags).append("]}");
+        }
+      }
+      json.append("]\n");
+      createGuiRecorder(new DefaultUserPreferences(), true).writeHome(home, args[2]);
+      try (FileOutputStream out = new FileOutputStream(args[3])) {
+        out.write(json.toString().getBytes(StandardCharsets.UTF_8));
+      }
+      System.out.println("{\"ok\":true,\"pieces\":" + home.getFurniture().size() + "}");
     } catch (Exception ex) {
       printErrorAndExit(errorMessage(ex));
     }

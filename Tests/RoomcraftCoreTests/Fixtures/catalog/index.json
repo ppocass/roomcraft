@@ -1,0 +1,204 @@
+{
+ "formatVersion": 1,
+ "source": "Sweet Home 3D 7.5 + 3DModels 1.9.3",
+ "libraries": [
+  {
+   "key": "default",
+   "name": "Sweet Home 3D (base)",
+   "license": "GNU GPL / CC-BY",
+   "count": 100,
+   "bytes": 1803978,
+   "bundled": true
+  }
+ ],
+ "pieces": [
+  {
+   "id": "eTeks#bed140x190",
+   "library": "default",
+   "asset": "eTeks-bed140x190",
+   "name": {
+    "fr": "Lit 140x190",
+    "en": "Double bed"
+   },
+   "category": {
+    "fr": "Chambre",
+    "en": "Bedroom"
+   },
+   "tags": {
+    "fr": [
+     "Défaut",
+     "Double",
+     "Deux",
+     "Places",
+     "Grand"
+    ],
+    "en": [
+     "Default",
+     "Double"
+    ]
+   },
+   "kind": "piece",
+   "width": 158.0,
+   "depth": 208.0,
+   "height": 70.0,
+   "elevation": 0.0,
+   "creator": "eTeks",
+   "license": "GNU GPL / CC-BY or CC-BY",
+   "creationDate": null,
+   "information": "",
+   "template": "<pieceOfFurniture id='{{ID}}' catalogId='eTeks#bed140x190' name='Lit 140x190' creator='eTeks' model='{{MODEL}}/model.obj' icon='{{ICON}}' x='{{X}}' y='{{Y}}' width='158.0' depth='208.0' height='70.0' modelSize='11797' license='GNU GPL / CC-BY or CC-BY' dropOnTopElevation='0.6857143'/>",
+   "bundled": true,
+   "url": null,
+   "size": 11033,
+   "sha256": "c68151e07ae4d1fe0d348ee916581a28e32d7328080e4a76006eebbf6f57fc49"
+  },
+  {
+   "id": "eTeks#bedsideTable",
+   "library": "default",
+   "asset": "eTeks-bedsideTable",
+   "name": {
+    "fr": "Table de nuit",
+    "en": "Bedside table"
+   },
+   "category": {
+    "fr": "Chambre",
+    "en": "Bedroom"
+   },
+   "tags": {
+    "fr": [
+     "Défaut",
+     "Chevet"
+    ],
+    "en": [
+     "Default",
+     "Nightstand"
+    ]
+   },
+   "kind": "shelfUnit",
+   "width": 38.0,
+   "depth": 38.0,
+   "height": 50.0,
+   "elevation": 0.0,
+   "creator": "eTeks",
+   "license": "GNU GPL / CC-BY",
+   "creationDate": null,
+   "information": "",
+   "template": "<shelfUnit id='{{ID}}' catalogId='eTeks#bedsideTable' name='Table de nuit' creator='eTeks' model='{{MODEL}}/model.obj' icon='{{ICON}}' x='{{X}}' y='{{Y}}' width='38.0' depth='38.0' height='50.0' modelSize='2243' license='GNU GPL / CC-BY'>\n    <shelf elevation='0.22399999'/>\n    <shelf elevation='0.76'/>\n    <shelf elevation='1.0'/>\n  </shelfUnit>",
+   "bundled": true,
+   "url": null,
+   "size": 11040,
+   "sha256": "85af8294b3bbd5aa89b949bcb823f43f7cf9695925abac8f2e378fa3f0cecaf3"
+  },
+  {
+   "id": "eTeks#lightSource",
+   "library": "default",
+   "asset": "eTeks-lightSource",
+   "name": {
+    "fr": "Source lumineuse blanche",
+    "en": "White light source"
+   },
+   "category": {
+    "fr": "Lumières",
+    "en": "Lights"
+   },
+   "tags": {
+    "fr": [
+     "Défaut"
+    ],
+    "en": [
+     "Default"
+    ]
+   },
+   "kind": "light",
+   "width": 10.0,
+   "depth": 10.0,
+   "height": 10.0,
+   "elevation": 220.0,
+   "creator": "eTeks",
+   "license": "GNU GPL / CC-BY",
+   "creationDate": null,
+   "information": "",
+   "template": "<light id='{{ID}}' catalogId='eTeks#lightSource' name='Source lumineuse blanche' creator='eTeks' model='{{MODEL}}/model.obj' icon='{{ICON}}' planIcon='{{PLANICON}}' x='{{X}}' y='{{Y}}' elevation='220.0' width='10.0' depth='10.0' height='10.0' modelSize='1286' license='GNU GPL / CC-BY' horizontallyRotatable='false' deformable='false' texturable='false' dropOnTopElevation='-0.1' power='0.5'>\n    <lightSource x='0.5' y='0.5' z='0.5' color='00BBBBBB' diameter='1.0'/>\n  </light>",
+   "bundled": true,
+   "url": null,
+   "size": 22479,
+   "sha256": "8ffdd6b0051aff6eeb717b8bfd0ae30b278cbad33336deef08b85c6ac90aba89"
+  },
+  {
+   "id": "eTeks#window85x123",
+   "library": "default",
+   "asset": "eTeks-window85x123",
+   "name": {
+    "fr": "Petite fenêtre",
+    "en": "Small window"
+   },
+   "category": {
+    "fr": "Portes et fenêtres",
+    "en": "Doors and windows"
+   },
+   "tags": {
+    "fr": [
+     "Défaut",
+     "Ajustable"
+    ],
+    "en": [
+     "Default",
+     "Adjustable"
+    ]
+   },
+   "kind": "doorOrWindow",
+   "width": 91.0,
+   "depth": 34.0,
+   "height": 134.0,
+   "elevation": 87.0,
+   "creator": "eTeks",
+   "license": "GNU GPL / CC-BY",
+   "creationDate": null,
+   "information": "",
+   "template": "<doorOrWindow id='{{ID}}' catalogId='eTeks#window85x123' name='Petite fenêtre' creator='eTeks' model='{{MODEL}}/model.obj' icon='{{ICON}}' x='{{X}}' y='{{Y}}' elevation='87.0' width='91.0' depth='34.0' height='134.0' modelSize='9333' license='GNU GPL / CC-BY' movable='false' dropOnTopElevation='-0.0074626864' wallThickness='0.7352941' cutOutShape='M0,0 v1 h1 v-1 z' wallCutOutOnBothSides='true' boundToWall='false'>\n    <sash xAxis='0.021978023' yAxis='0.7352941' width='0.94505495' startAngle='0.0' endAngle='-1.5707964'/>\n  </doorOrWindow>",
+   "bundled": true,
+   "url": null,
+   "size": 5931,
+   "sha256": "f7be67088fe860164312b688211eca1f7ca253dc85c825885199e205d94649d4"
+  },
+  {
+   "id": "eTeks#sofa",
+   "library": "default",
+   "asset": "eTeks-sofa",
+   "name": {
+    "fr": "Canapé",
+    "en": "Sofa"
+   },
+   "category": {
+    "fr": "Salon",
+    "en": "Living room"
+   },
+   "tags": {
+    "fr": [
+     "Défaut",
+     "Siège",
+     "Divan"
+    ],
+    "en": [
+     "Default",
+     "Couch",
+     "Seat"
+    ]
+   },
+   "kind": "piece",
+   "width": 147.0,
+   "depth": 87.0,
+   "height": 87.0,
+   "elevation": 0.0,
+   "creator": "eTeks",
+   "license": "GNU GPL / CC-BY",
+   "creationDate": null,
+   "information": "",
+   "template": "<pieceOfFurniture id='{{ID}}' catalogId='eTeks#sofa' name='Canapé' creator='eTeks' model='{{MODEL}}/model.obj' icon='{{ICON}}' x='{{X}}' y='{{Y}}' width='147.0' depth='87.0' height='87.0' modelSize='148511' license='GNU GPL / CC-BY' dropOnTopElevation='0.3724138'/>",
+   "bundled": true,
+   "url": null,
+   "size": 59391,
+   "sha256": "b0a7678c2349b784bc4dde5f33fc93c734640bc1f0e34bd87e353edd8eee4124"
+  }
+ ]
+}

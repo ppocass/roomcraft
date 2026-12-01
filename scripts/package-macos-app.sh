@@ -9,6 +9,17 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/RoomcraftApp"
 cp assets/icon/AppIcon.icns "$APP_DIR/Contents/Resources/AppIcon.icns"
 
+# Furniture catalog (index + icons + base pieces, built by tools/catalog-build, published as a GitHub release).
+# Without it the app still runs and offers to download it from the furniture panel.
+CATALOG_URL="https://github.com/ppocass/roomcraft/releases/download/catalog-base/catalog-base.zip"
+if curl -fsSL --retry 3 -o /tmp/catalog-base.zip "$CATALOG_URL"; then
+  mkdir -p "$APP_DIR/Contents/Resources/Catalog"
+  unzip -q /tmp/catalog-base.zip -d "$APP_DIR/Contents/Resources/Catalog"
+  echo "catalog: $(ls "$APP_DIR/Contents/Resources/Catalog/icons"/* | wc -l) icons"
+else
+  echo "warning: furniture catalog not downloaded ($CATALOG_URL)"
+fi
+
 cat > "$APP_DIR/Contents/Info.plist" << 'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

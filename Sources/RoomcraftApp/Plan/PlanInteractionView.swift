@@ -36,6 +36,10 @@ struct PlanInteractionCallbacks {
     var canPaste: () -> Bool
     var cursorForPoint: (CGPoint, Bool, Bool) -> NSCursor
     var buildContextMenu: (CGPoint) -> NSMenu?
+    /// A catalog piece is dragged over the plan (id, point) or left it (nil, point).
+    var onCatalogDrag: (String?, CGPoint) -> Void = { _, _ in }
+    /// A catalog piece is dropped on the plan: returns true when it was accepted.
+    var onCatalogDrop: (String, CGPoint) -> Bool = { _, _ in false }
 }
 
 struct PlanInteractionView: NSViewRepresentable {
@@ -84,6 +88,7 @@ final class PlanInteractionNSView: NSView, NSMenuItemValidation, NSUserInterface
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         cleanupObservers()
+        registerForDraggedTypes([.string])
 
         guard let window else { return }
         windowObserverTokens.append(
@@ -156,6 +161,38 @@ final class PlanInteractionNSView: NSView, NSMenuItemValidation, NSUserInterface
         } else {
             NSCursor.arrow.set()
         }
+    }
+
+    // MARK: - Drop of a catalog piece (drag from the furniture panel)
+
+    private func catalogPieceId(_ sender: NSDraggingInfo) -> String? {
+        sender.draggingPasteboard.string(forType: .string).flatMap(CatalogDrag.pieceId(from:))
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        draggingUpdated(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard let id = catalogPieceId(sender) else { return [] }
+        callbacks?.onCatalogDrag(id, convert(sender.draggingLocation, from: nil))
+        return .copy
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        callbacks?.onCatalogDrag(nil, .zero)
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        catalogPieceId(sender) != nil
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let id = catalogPieceId(sender) else { return false }
+        let point = convert(sender.draggingLocation, from: nil)
+        callbacks?.onCatalogDrag(nil, point)
+        window?.makeFirstResponder(self)
+        return callbacks?.onCatalogDrop(id, point) ?? false
     }
 
     // MARK: - Trackpad & Mouse Wheel Gestures
