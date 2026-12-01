@@ -1249,8 +1249,8 @@ struct PlanEditorView: View {
                 dimensionOverrides: [:],
                 dynamicDistances: nil,
                 overlayPreview: PlanOverlayPreview(),
-                pieceImages: viewState.pieceImages,
-                background: viewState.background
+                pieceImages: viewState?.pieceImages ?? [:],
+                background: viewState?.background
             )
             .frame(width: renderSize.width, height: renderSize.height)
 
