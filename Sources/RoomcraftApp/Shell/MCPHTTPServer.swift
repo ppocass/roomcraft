@@ -4,13 +4,13 @@ import Foundation
 import Network
 import RoomcraftCore
 
-/// Local HTTP/1.1 MCP server bound to 127.0.0.1 (ports 47800...47809, or --mcp-port N).
+/// Local HTTP/1.1 MCP server bound to 127.0.0.1 (ports 47820...47829, or --mcp-port N; 47800/47801 belong to FigCraft/PhotoCraft).
 /// Exposes SceneTools for the active document plus `open_plan`.
 @MainActor
 final class MCPServerController: ObservableObject {
     static let shared = MCPServerController()
 
-    private static let defaultPorts: [UInt16] = Array(47800...47809)
+    private static let defaultPorts: [UInt16] = Array(47820...47829)
     private static let enabledDefaultsKey = "mcpEnabled"
 
     @Published private(set) var boundPort: UInt16?
@@ -157,7 +157,7 @@ final class MCPServerController: ObservableObject {
         }
         self.isRunning = false
         self.boundPort = nil
-        self.errorMessage = "Impossible d'ouvrir le port MCP (47800–47809)."
+        self.errorMessage = "Impossible d'ouvrir le port MCP (47820–47829)."
     }
 
     private func bindListener(port: UInt16) async throws -> ListenerBox {
