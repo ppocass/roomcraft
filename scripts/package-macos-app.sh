@@ -8,6 +8,8 @@ rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/RoomcraftApp"
 cp assets/icon/AppIcon.icns "$APP_DIR/Contents/Resources/AppIcon.icns"
+# macOS 26 icon (light, dark, tinted, clear) compiled from assets/icon/Roomcraft.icon by scripts/compile-icone.sh
+cp assets/icon/Assets.car "$APP_DIR/Contents/Resources/Assets.car"
 
 # Furniture catalog (index + icons + base pieces, built by tools/catalog-build, published as a GitHub release).
 # Without it the app still runs and offers to download it from the furniture panel.
@@ -31,6 +33,8 @@ cat > "$APP_DIR/Contents/Info.plist" << 'PLIST'
     <string>com.ppocass.roomcraft</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
+    <key>CFBundleIconName</key>
+    <string>Roomcraft</string>
     <key>CFBundleName</key>
     <string>Roomcraft</string>
     <key>CFBundlePackageType</key>
